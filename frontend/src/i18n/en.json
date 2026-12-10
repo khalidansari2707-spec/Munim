@@ -1,0 +1,11 @@
+{
+  "app_name": "MUNIM AI",
+  "tagline": "Your intelligent digital accountant",
+  "sandbox_banner": "SANDBOX — no real money moves",
+  "login": "Login", "register": "Create account", "logout": "Logout",
+  "email": "Email", "password": "Password", "full_name": "Your name",
+  "business_name": "Business name", "language": "Language",
+  "dashboard": "Dashboard", "welcome": "Welcome", "phase1_note": "Foundation is ready. Suppliers, invoices and payments arrive in the next phases.",
+  "no_account": "No account yet?", "have_account": "Already have an account?",
+  "loading": "Loading…", "error_generic": "Something went wrong. Please try again."
+}
