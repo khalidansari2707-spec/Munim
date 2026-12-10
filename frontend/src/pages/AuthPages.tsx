@@ -7,8 +7,8 @@ import LanguageSelector from "../components/LanguageSelector";
 function Shell({ children }: { children: React.ReactNode }) {
   const { t } = useTranslation();
   return (
-    <main className="min-h-screen flex items-center justify-center bg-slate-50 p-4">
-      <div className="w-full max-w-md rounded-xl bg-white p-8 shadow">
+    <main className="min-h-screen flex items-center justify-center bg-gradient-to-br from-emerald-950 via-teal-900 to-slate-900 p-4">
+      <div className="w-full max-w-md rounded-3xl bg-white p-8 shadow-2xl animate-fadein">
         <div className="flex items-start justify-between">
           <div>
             <h1 className="text-3xl font-bold">{t("app_name")}</h1>

@@ -54,6 +54,18 @@ def _bank_snapshot(db, inv: Invoice) -> dict:
     return snap
 
 
+@router.get("/payments")
+def list_payments(user: User = Depends(get_current_user), db: Session = Depends(get_db),
+                  status: str | None = None, invoice_id: str | None = None):
+    stmt = select(Payment).where(Payment.business_id == user.business_id)
+    if status:
+        stmt = stmt.where(Payment.status == status)
+    if invoice_id:
+        stmt = stmt.where(Payment.invoice_id == invoice_id)
+    rows = db.scalars(stmt.order_by(Payment.created_at.desc())).all()
+    return [_out(db, p) for p in rows]
+
+
 @router.get("/payments/pending")
 def pending(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     rows = db.scalars(select(Payment).where(Payment.business_id == user.business_id,

@@ -59,7 +59,19 @@ export const api = {
   createCustomer: (b: object) => call<any>("/customers", { method: "POST", body: JSON.stringify(b) }),
   createStaff: (b: object) => call<any>("/business/staff", { method: "POST", body: JSON.stringify(b) }),
   // invoices
-  invoices: () => call<any[]>("/invoices"),
+  invoices: (params?: { q?: string; status?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.q) qs.set("q", params.q);
+    if (params?.status) qs.set("status", params.status);
+    const s = qs.toString();
+    return call<any[]>(`/invoices${s ? "?" + s : ""}`);
+  },
+  invoiceFileBlob: async (id: string): Promise<Blob> => {
+    const res = await fetch(`${BASE}/invoices/${id}/file`, { headers: tokenStore.access ? { Authorization: `Bearer ${tokenStore.access}` } : {} });
+    if (!res.ok) throw new Error("file_unavailable");
+    return res.blob();
+  },
+  alerts: () => call<any>("/dashboard/alerts"),
   invoice: (id: string) => call<any>(`/invoices/${id}`),
   verifyInvoice: (id: string) => call<any>(`/invoices/${id}/verify`, { method: "POST" }),
   updateInvoiceFields: (id: string, b: object) => call<any>(`/invoices/${id}/fields`, { method: "PUT", body: JSON.stringify(b) }),
@@ -73,6 +85,14 @@ export const api = {
   },
   // payments
   pendingPayments: () => call<any[]>("/payments/pending"),
+  payments: (params?: { status?: string; invoice_id?: string }) => {
+    const qs = new URLSearchParams();
+    if (params?.status) qs.set("status", params.status);
+    if (params?.invoice_id) qs.set("invoice_id", params.invoice_id);
+    const s = qs.toString();
+    return call<any[]>(`/payments${s ? "?" + s : ""}`);
+  },
+  paymentsForInvoice: (invoiceId: string) => call<any[]>(`/payments?invoice_id=${invoiceId}`),
   payment: (id: string) => call<any>(`/payments/${id}`),
   decide: (id: string, b: object) => call<any>(`/payments/${id}/decision`, { method: "POST", body: JSON.stringify(b) }),
   simulate: (id: string) => call<any>(`/payments/${id}/simulate`, { method: "POST" }),

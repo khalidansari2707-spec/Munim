@@ -11,7 +11,7 @@ from sqlalchemy.orm import Session
 
 from app.engines import audit as audit_engine
 from app.engines.verification import budget_status
-from app.models.business import Expense, Invoice, Payment, Sale, Supplier
+from app.models.business import Expense, Invoice, Payment, Sale, Supplier, VerificationResult
 
 
 def llm_mode() -> str:
@@ -26,6 +26,28 @@ def answer(db: Session, business_id: str, text: str, lang: str = "en") -> dict:
     bs = budget_status(db, business_id)
 
     weekly_spend = float(db.scalar(select(func.coalesce(func.sum(Expense.amount), 0)).where(Expense.business_id == business_id)) or 0)
+
+    inv_match = re.search(r"\b([A-Za-z]{2,}-?[A-Za-z]?\d+)\b", text)
+    explain_words = ["kyun", "kyon", "why", "hold", "block", "रुका", "रोक", "थांब", "explain", "samjhao", "बताओ", "सांग"]
+    if inv_match and any(w in t for w in explain_words + ["invoice", "bill", "पावती"]):
+        num = inv_match.group(1).upper()
+        inv = db.scalar(select(Invoice).where(Invoice.business_id == business_id,
+                                              Invoice.invoice_number == num))
+        if inv:
+            intent = "explain_invoice"
+            checks = db.scalars(select(VerificationResult).where(VerificationResult.invoice_id == inv.id)).all()
+            bad = [c for c in checks if c.status in ("failed", "warning")]
+            lines = [f"Invoice {inv.invoice_number}: ₹{inv.total_amount:,.0f}, status {inv.status}."]
+            for c in bad:
+                lines.append(f"• [{c.check_name}] {c.plain_language_message}")
+            if not bad:
+                lines.append("Saare checks pass hain — sirf aapki manzoori bachi hai (Payment Center mein).")
+            lines.append("Koi payment is chat se approve nahi hoti — invoice kholkar wahan confirm karein.")
+            reply = "\n".join(lines)
+            actions = [{"label": f"Open {inv.invoice_number}", "path": f"/invoices/{inv.id}"}]
+            return {"intent": intent, "reply": reply, "actions": actions, "mode": llm_mode(), "language": lang}
+        reply = f"Invoice '{num}' system mein nahi mila. Invoices page par number check karein." if lang == "hi" else f"Invoice '{num}' not found. Check the number on the Invoices page."
+        return {"intent": "explain_invoice", "reply": reply, "actions": [{"label": "Open Invoices", "path": "/invoices"}], "mode": llm_mode(), "language": lang}
 
     if any(k in t for k in ["budget", "kharch", "खर्च", "बजेट", "बजेट", "खर्चा"]):
         intent = "weekly_budget"

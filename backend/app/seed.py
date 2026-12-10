@@ -8,8 +8,8 @@ from sqlalchemy import select
 from app.database.session import Base, SessionLocal, engine, new_uuid
 import app.models.user  # noqa: F401
 from app.models.business import (
-    Budget, Expense, Invoice, InvoiceItem, Payment, POItem, PurchaseOrder, Sale,
-    Supplier, SupplierBankAccount,
+    Budget, Customer, Expense, Invoice, InvoiceItem, Payment, POItem, PurchaseOrder, Sale,
+    Supplier, SupplierBankAccount, Transaction,
 )
 from app.engines import audit as audit_engine
 from app.models.user import Business, User
@@ -49,6 +49,9 @@ def run():
             ("Golden Grain Traders", "27AAFCG3456C1Z4", "9832345672", "323456789012", "ICIC0123456", 80),
             ("Fresh Vegetable Mart", "27AAHFV7890D1Z5", "9842345673", "423456789012", "PUNB0123456", 75),
             ("Metro Household Goods", None, "9852345674", "523456789012", "SBIN0654321", 40),
+            ("Sunrise Oil Mills", "27AAHSO1357E1Z6", "9862345675", "623456789012", "KKBK0123456", 88),
+            ("Classic Tea Traders", "27AAECT2468F1Z7", "9872345676", "723456789012", "BARB0123456", 70),
+            ("City Stationery Hub", None, "9882345677", "823456789012", "SBIN0987654", 20),
         ]
         suppliers = {}
         for i, (name, gstin, phone, acct, ifsc, trust) in enumerate(supplier_specs):
@@ -62,6 +65,10 @@ def run():
                                        effective_from=utcnow() - timedelta(days=90)))
             suppliers[name] = s
         db.flush()
+
+        for cname, bal in [("Ramesh Gupta (udhaar)", 12400), ("Sunita Pawar", 3200), ("Hotel Annapurna", 28650),
+                           ("Imran Sheikh", 750), ("Lakshmi Stores", 9800)]:
+            db.add(Customer(id=new_uuid(), business_id=biz.id, name=cname, phone="9000000001", balance=bal))
 
         # 8 weeks of sales/expenses (deterministic)
         cats = ["rent", "electricity", "transport", "packaging", "salary"]
@@ -83,16 +90,18 @@ def run():
                       unit_price=54, tax_rate=0, line_total=1350))
         db.commit()
 
-        def make_invoice(number, total_text_items, bank_acct, ifsc, supplier_name, gstin, total, dt):
+        def make_invoice(number, total_text_items, bank_acct, ifsc, supplier_name, gstin, total, dt,
+                         supplier_obj=None, po_number="PO-1001", sha_tag=""):
             items_total = sum(i[3] for i in total_text_items)
             inv = Invoice(
-                id=new_uuid(), business_id=biz.id, supplier_id=pac.id, invoice_number=number,
+                id=new_uuid(), business_id=biz.id, supplier_id=None if supplier_obj == "NONE" else (supplier_obj or pac).id,
+                invoice_number=number,
                 invoice_date=dt, subtotal=items_total, tax_total=0, total_amount=total,
                 bank_details_on_invoice={"account_number": bank_acct,
                                          "account_fingerprint": account_fingerprint(bank_acct), "ifsc": ifsc},
-                file_path=None, file_sha256=hashlib.sha256(number.encode()).hexdigest(),
+                file_path=None, file_sha256=hashlib.sha256((number + sha_tag).encode()).hexdigest(),
                 status="extracted", supplier_name_raw=supplier_name, supplier_gstin_raw=gstin,
-                extraction_confidence=1.0, raw_extracted_json={"po_number": "PO-1001"})
+                extraction_confidence=1.0, raw_extracted_json={"po_number": po_number})
             db.add(inv); db.flush()
             for desc, qty, price, lt in total_text_items:
                 db.add(InvoiceItem(id=new_uuid(), invoice_id=inv.id, description=desc, quantity=qty,
@@ -111,6 +120,42 @@ def run():
         # 1 clean invoice matching PO (total = 13650+1350 = 15000, tax ignored in items to match PO totals)
         make_invoice("INV-1001", [("Atta 10kg bag", 25, 520, 13650), ("Sugar 1kg", 25, 54, 1350)],
                      "123456789012", "SBIN0123456", "Pacific Wholesale Foods", "27AAKCP5678A1Z2", 15000, today)
+
+        # 2 already mock-paid this week (dairy PO) -> budget used ₹8,000 of ₹30,000
+        dairy = suppliers["National Dairy Supplies"]
+        po2 = PurchaseOrder(id=new_uuid(), business_id=biz.id, supplier_id=dairy.id, po_number="PO-2002",
+                            status="closed", issue_date=today, expected_total=8000)
+        db.add(po2); db.flush()
+        db.add(POItem(id=new_uuid(), po_id=po2.id, description="Rice 25kg bori", sku="RICE25", quantity=20,
+                      unit_price=400, tax_rate=0, line_total=8000))
+        db.commit()
+        paid_inv = make_invoice("INV-2001", [("Rice 25kg bori", 20, 400, 8000)],
+                                "223456789012", "HDFC0123456", "National Dairy Supplies", "27AAECN9012B1Z3",
+                                8000, today, supplier_obj=dairy, po_number="PO-2002")
+        pay = db.scalar(select(Payment).where(Payment.invoice_id == paid_inv.id))
+        if pay:
+            pay.status = "simulated_success"; pay.decided_by = owner.id; pay.decided_at = utcnow()
+            paid_inv.status = "paid_mock"
+            db.add(Transaction(id=new_uuid(), payment_id=pay.id, sandbox_txn_id="SBX-DEMO2001",
+                               status="simulated_success", amount=8000, simulated_at=utcnow(), signature="seed-demo-signature"))
+            db.commit()
+
+        # 3 overcharged vs PO -> REVIEW with diff
+        make_invoice("INV-1002", [("Atta 10kg bag", 25, 700, 17500), ("Sugar 1kg", 25, 54, 1350)],
+                     "123456789012", "SBIN0123456", "Pacific Wholesale Foods", "27AAKCP5678A1Z2", 18850, today)
+        # 4 changed bank on invoice -> HOLD
+        make_invoice("INV-1003", [("Atta 10kg bag", 25, 520, 13650), ("Sugar 1kg", 25, 54, 1350)],
+                     "999888777666", "HDFC9999999", "Pacific Wholesale Foods", "27AAKCP5678A1Z2", 15000, today)
+        # 5 unknown supplier -> HOLD
+        make_invoice("INV-3001", [("Atta 10kg bag", 10, 520, 5200)],
+                     "111222333444", "SBIN0111222", "Mystery Traders XYZ", "27AAKZZ9999Z1Z1",
+                     5200, today, supplier_obj="NONE", po_number="")
+        # 6 duplicate of INV-1001 (re-scan) -> BLOCKED
+        make_invoice("INV-1001", [("Atta 10kg bag", 25, 520, 13650), ("Sugar 1kg", 25, 54, 1350)],
+                     "123456789012", "SBIN0123456", "Pacific Wholesale Foods", "27AAKCP5678A1Z2",
+                     15000, today, sha_tag="-rescan")
+        audit_engine.log(db, biz.id, "seed", "seed.loaded", "Demo data loaded: 8 suppliers, scenario invoices, 8 weeks books.", "business", biz.id)
+        db.commit()
         # sample files for upload demo
         _write_samples()
         print(f"Seed done. Login: {DEMO_EMAIL} / {DEMO_PASSWORD} (owner), staff@munim.local / {DEMO_PASSWORD} (staff)")

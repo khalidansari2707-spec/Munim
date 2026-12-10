@@ -17,10 +17,16 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://munim:munim_dev_only@db:5432/munim
       JWT_SECRET: ${JWT_SECRET:-change-me-to-a-long-random-string}
+      ENVIRONMENT: production
     ports: ["8000:8000"]
     depends_on:
       db:
         condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://localhost:8000/health')"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
   frontend:
     build: ./frontend
     ports: ["5173:80"]

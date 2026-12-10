@@ -69,6 +69,26 @@ See [`.env.example`](.env.example). Key ones: `DATABASE_URL`, `JWT_SECRET`,
 `LLM_PROVIDER`/`LLM_API_KEY` (unset = offline rule-based mode, Phase 4+),
 `OCR_ENGINE` (Phase 3+).
 
+## Deploy (production)
+
+Docker (one command, Postgres + backend + frontend behind nginx `/api` proxy):
+
+```powershell
+copy .env.example .env   # set a long random JWT_SECRET first!
+docker compose up --build
+```
+
+- Frontend: http://localhost:5173 · Backend: http://localhost:8000/docs
+- Render: create a Web Service from `backend/Dockerfile` (env `DATABASE_URL`
+  → Render Postgres, `JWT_SECRET` required), plus a Static Site for
+  `frontend/` with `VITE_API_BASE=https://<your-backend-url>` at build time.
+- Vercel: works for the frontend only with an absolute `VITE_API_BASE`
+  pointing at the deployed backend.
+- Migrations: `alembic upgrade head` (schema also auto-creates on first boot
+  in dev via `CREATE_TABLES=true`; set it `false` in prod).
+- Voice (Hindi/Marathi) uses the browser Web Speech API — best in Chrome/Edge
+  on HTTPS or localhost; no server key needed.
+
 ## Docs
 
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) · [docs/API.md](docs/API.md)

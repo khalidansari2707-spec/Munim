@@ -224,6 +224,41 @@ def create_staff(body: StaffIn, user: User = Depends(require_owner), db: Session
     return {"id": row.id, "email": row.email, "role": row.role}
 
 
+@router.get("/dashboard/alerts")
+def dashboard_alerts(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    from app.models.business import Invoice, Payment, VerificationResult
+    biz = user.business_id
+    alerts = []
+    blocked = db.scalars(select(Invoice).where(Invoice.business_id == biz, Invoice.status == "blocked")).all()
+    for inv in blocked:
+        alerts.append({"level": "critical", "title": "Blocked invoice", "path": f"/invoices/{inv.id}",
+                       "message": f"Invoice {inv.invoice_number or ''} is BLOCKED (duplicate / blocked supplier / receipt-only). Open to see checks."})
+    holds = db.scalars(select(Invoice).where(Invoice.business_id == biz, Invoice.status == "on_hold")).all()
+    for inv in holds:
+        alerts.append({"level": "high", "title": "Invoice on hold", "path": f"/invoices/{inv.id}",
+                       "message": f"Invoice {inv.invoice_number or ''} needs review (unknown supplier or bank mismatch)."})
+    pending = db.scalar(select(func.count()).select_from(Payment).where(
+        Payment.business_id == biz, Payment.status == "pending_approval")) or 0
+    if pending:
+        alerts.append({"level": "medium", "title": "Approvals waiting", "path": "/payments",
+                       "message": f"{pending} payment(s) waiting for your decision."})
+    approved = db.scalar(select(func.count()).select_from(Payment).where(
+        Payment.business_id == biz, Payment.status == "approved")) or 0
+    if approved:
+        alerts.append({"level": "medium", "title": "Ready to simulate", "path": "/payments",
+                       "message": f"{approved} approved payment(s) not yet simulated in sandbox."})
+    bs = budget_status(db, biz)
+    if bs["configured"] and bs["limit"] and bs["used"] / bs["limit"] >= 0.8:
+        alerts.append({"level": "high", "title": "Weekly budget almost used", "path": "/budgets",
+                       "message": f"Used ₹{bs['used']:,.0f} of ₹{bs['limit']:,.0f} this week. Remaining ₹{bs['remaining']:,.0f}."})
+    for s in db.scalars(select(Supplier).where(Supplier.business_id == biz, Supplier.status == "blocked")).all():
+        alerts.append({"level": "critical", "title": "Blocked supplier", "path": "/suppliers",
+                       "message": f"Supplier '{s.name}' is blocked. Do not pay them."})
+    rank = {"critical": 0, "high": 1, "medium": 2, "low": 3}
+    alerts.sort(key=lambda a: rank.get(a["level"], 9))
+    return {"alerts": alerts, "count": len(alerts)}
+
+
 @router.get("/analytics/summary")
 def analytics_summary(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     biz = user.business_id

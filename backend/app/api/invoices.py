@@ -4,7 +4,8 @@ import os
 import re
 import uuid
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -112,10 +113,27 @@ async def upload_invoice(
 
 
 @router.get("/invoices")
-def list_invoices(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    rows = db.scalars(select(Invoice).where(Invoice.business_id == user.business_id)
-                      .order_by(Invoice.created_at.desc())).all()
+def list_invoices(user: User = Depends(get_current_user), db: Session = Depends(get_db),
+                  status: str | None = Query(None), q: str | None = Query(None)):
+    stmt = select(Invoice).where(Invoice.business_id == user.business_id)
+    if status:
+        stmt = stmt.where(Invoice.status == status)
+    rows = db.scalars(stmt.order_by(Invoice.created_at.desc())).all()
+    if q:
+        ql = q.lower()
+        rows = [r for r in rows if ql in (r.invoice_number or "").lower() or ql in (r.supplier_name_raw or "").lower()]
     return [_invoice_out(db, r) for r in rows]
+
+
+@router.get("/invoices/{iid}/file")
+def invoice_file(iid: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    inv = _own_invoice(db, iid, user.business_id)
+    if not inv.file_path or not os.path.exists(inv.file_path):
+        raise HTTPException(404, "Original file not available for this invoice (seeded demo entry).")
+    ext = os.path.splitext(inv.file_path)[1].lower()
+    media = {".pdf": "application/pdf", ".png": "image/png", ".jpg": "image/jpeg",
+             ".jpeg": "image/jpeg", ".txt": "text/plain", ".json": "application/json"}.get(ext, "application/octet-stream")
+    return FileResponse(inv.file_path, media_type=media, filename=f"invoice{ext}")
 
 
 @router.get("/invoices/{iid}")
