@@ -1,0 +1,184 @@
+"""Payments: owner decision, VERISWARM gate, sandbox simulation.
+
+VERISWARM can only DENY. It never creates an approval. Sandbox transactions
+are the only source of truth for 'paid'; screenshots never count.
+"""
+import hashlib
+import hmac
+import uuid
+
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.api.deps import get_current_user
+from app.config import get_settings
+from app.database.session import get_db, new_uuid, utcnow
+from app.engines import audit as audit_engine
+from app.engines.verification import budget_status
+from app.models.business import (
+    Approval, Invoice, Payment, Supplier, SupplierBankAccount, Transaction, VerificationResult,
+)
+from app.models.user import User
+from app.schemas.core import DecisionIn
+
+router = APIRouter(tags=["payments"])
+settings = get_settings()
+
+
+def _own_payment(db, pid, biz):
+    p = db.get(Payment, pid)
+    if not p or p.business_id != biz:
+        raise HTTPException(404, "Payment not found")
+    return p
+
+
+def _out(db, p: Payment):
+    inv = db.get(Invoice, p.invoice_id)
+    return {"id": p.id, "invoice_id": p.invoice_id, "invoice_number": inv.invoice_number if inv else None,
+            "amount": p.amount, "status": p.status, "decision_note": p.decision_note,
+            "decided_by": p.decided_by, "decided_at": p.decided_at.isoformat() if p.decided_at else None,
+            "override_budget": p.override_budget,
+            "supplier_id": inv.supplier_id if inv else None,
+            "invoice_status": inv.status if inv else None}
+
+
+def _bank_snapshot(db, inv: Invoice) -> dict:
+    snap = {"invoice_bank_fingerprint": (inv.bank_details_on_invoice or {}).get("account_fingerprint"),
+            "invoice_ifsc": (inv.bank_details_on_invoice or {}).get("ifsc")}
+    if inv.supplier_id:
+        active = db.scalar(select(SupplierBankAccount).where(
+            SupplierBankAccount.supplier_id == inv.supplier_id, SupplierBankAccount.is_active.is_(True)))
+        snap["registered_fingerprint"] = active.account_fingerprint if active else None
+        snap["registered_account_id"] = active.id if active else None
+    return snap
+
+
+@router.get("/payments/pending")
+def pending(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    rows = db.scalars(select(Payment).where(Payment.business_id == user.business_id,
+                                            Payment.status == "pending_approval")).all()
+    return [_out(db, p) for p in rows]
+
+
+@router.get("/payments/{pid}")
+def get_payment(pid: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    return _out(db, _own_payment(db, pid, user.business_id))
+
+
+@router.get("/transactions")
+def list_transactions(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    rows = db.scalars(select(Transaction).join(Payment, Transaction.payment_id == Payment.id)
+                      .where(Payment.business_id == user.business_id)
+                      .order_by(Transaction.simulated_at.desc())).all()
+    return [{"id": t.id, "payment_id": t.payment_id, "sandbox_txn_id": t.sandbox_txn_id,
+             "status": t.status, "amount": t.amount,
+             "simulated_at": t.simulated_at.isoformat() if t.simulated_at else None} for t in rows]
+
+
+@router.post("/payments/{pid}/decision")
+def decide(pid: str, body: DecisionIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    p = _own_payment(db, pid, user.business_id)
+    inv = db.get(Invoice, p.invoice_id)
+    if body.action in ("approve", "hold", "reject") and user.role != "owner":
+        raise HTTPException(403, "Only the business owner can approve, reject or hold a payment.")
+    if p.status not in ("pending_approval", "held"):
+        raise HTTPException(409, f"Payment is already {p.status}; no further decision allowed.")
+    checks = db.scalars(select(VerificationResult).where(VerificationResult.invoice_id == inv.id)).all()
+    blocked = any(c.check_name == "duplicate" and c.status == "failed" for c in checks)
+    if body.action == "approve":
+        if blocked or inv.status == "blocked":
+            raise HTTPException(403, "Cannot approve a BLOCKED invoice (duplicate / blocked supplier / receipt-only proof).")
+        if body.override_budget:
+            bs = budget_status(db, user.business_id)
+            if bs["configured"] and not bs["allow_override"]:
+                raise HTTPException(403, "Weekly budget override is disabled by policy. This invoice exceeds the remaining budget.")
+            if not body.reason:
+                raise HTTPException(422, "A reason is mandatory when overriding the weekly budget.")
+        p.status, p.override_budget = "approved", body.override_budget
+        inv.status = "approved"
+    elif body.action == "reject":
+        p.status = "rejected"; inv.status = "rejected"
+    else:
+        p.status = "held"; inv.status = "on_hold"
+    p.decided_by, p.decided_at, p.decision_note = user.id, utcnow(), body.reason
+    db.add(Approval(id=new_uuid(), payment_id=p.id, action=body.action, actor_id=user.id,
+                    reason=body.reason, risk_snapshot=_bank_snapshot(db, inv)))
+    db.flush()
+    audit_engine.log(db, user.business_id, user.email, "payment.decided",
+                     f"Payment for invoice '{inv.invoice_number}' (₹{p.amount:,.2f}) {body.action}d by {user.full_name}."
+                     + (f" Reason: {body.reason}" if body.reason else ""), "payment", p.id, {"action": body.action})
+    db.commit()
+    return _out(db, p)
+
+
+def veriswap_gate(db: Session, user: User, p: Payment, inv: Invoice) -> tuple[bool, str]:
+    """VERISWARM: final deterministic permission check. Can only deny."""
+    if user.role != "owner":
+        return False, "Only the owner can execute a payment."
+    if p.status != "approved":
+        return False, "Payment has not been approved by the owner."
+    if abs(p.amount - inv.total_amount) > 0.01:
+        return False, "Payment amount does not match the invoice amount."
+    checks = db.scalars(select(VerificationResult).where(VerificationResult.invoice_id == inv.id)).all()
+    if any(c.severity == "critical" and c.status == "failed" and c.check_name in ("duplicate", "supplier", "contradiction") for c in checks):
+        # budget critical is handled separately (override may have been granted)
+        budget_crit = [c for c in checks if c.check_name == "budget" and c.status == "failed"]
+        non_budget = [c for c in checks if c.severity == "critical" and c.status == "failed" and c.check_name != "budget"]
+        if non_budget:
+            return False, "A critical verification check is failing."
+        if budget_crit and not p.override_budget:
+            return False, "Weekly budget is exceeded and no authorized override was recorded."
+    approval = db.scalar(select(Approval).where(Approval.payment_id == p.id, Approval.action == "approve")
+                         .order_by(Approval.created_at.desc()))
+    if not approval:
+        return False, "No owner approval found."
+    # bank details unchanged since approval?
+    now_snap = _bank_snapshot(db, inv)
+    snap = approval.risk_snapshot or {}
+    if snap.get("invoice_bank_fingerprint") and now_snap.get("registered_fingerprint") \
+            and snap.get("registered_fingerprint") != now_snap.get("registered_fingerprint"):
+        return False, "Supplier bank account changed after approval. Re-verify before paying."
+    if snap.get("registered_account_id") and now_snap.get("registered_account_id") \
+            and snap["registered_account_id"] != now_snap["registered_account_id"]:
+        return False, "Supplier bank account changed after approval. Re-verify before paying."
+    bs = budget_status(db, user.business_id)
+    if bs["configured"] and inv.total_amount > bs["remaining"] + 0.01 and not p.override_budget:
+        # remaining already includes this payment? approved counts in used; re-check: if total alone > limit, definitely deny
+        if inv.total_amount > bs["limit"]:
+            return False, "Invoice alone exceeds the weekly budget limit."
+    return True, "ok"
+
+
+@router.post("/payments/{pid}/simulate")
+def simulate(pid: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    p = _own_payment(db, pid, user.business_id)
+    inv = db.get(Invoice, p.invoice_id)
+    # Idempotency: a replayed simulate returns the existing transaction, never creates a second one.
+    existing = db.scalar(select(Transaction).where(Transaction.payment_id == p.id))
+    if existing:
+        return {"transaction": {"id": existing.id, "sandbox_txn_id": existing.sandbox_txn_id,
+                                 "status": existing.status, "amount": existing.amount},
+                "payment": _out(db, p), "idempotent_replay": True}
+    ok, reason = veriswap_gate(db, user, p, inv)
+    if not ok:
+        audit_engine.log(db, user.business_id, user.email, "payment.denied_by_veriswap",
+                         f"Sandbox payment for invoice '{inv.invoice_number}' DENIED by VERISWARM: {reason}",
+                         "payment", p.id, {"reason": reason})
+        db.commit()
+        raise HTTPException(403, f"VERISWARM denied: {reason}")
+    txn_id = "SBX-" + uuid.uuid4().hex[:16].upper()
+    sig_src = f"{txn_id}|{p.id}|{p.amount}|sandbox-only"
+    signature = hmac.new(settings.jwt_secret.encode(), sig_src.encode(), hashlib.sha256).hexdigest()
+    txn = Transaction(id=new_uuid(), payment_id=p.id, sandbox_txn_id=txn_id, status="simulated_success",
+                      amount=p.amount, simulated_at=utcnow(), signature=signature)
+    db.add(txn)
+    p.status = "simulated_success"
+    inv.status = "paid_mock"
+    db.flush()
+    audit_engine.log(db, user.business_id, "sandbox-engine", "payment.simulated",
+                     f"SANDBOX payment simulated for invoice '{inv.invoice_number}': ₹{p.amount:,.2f} ({txn_id}). No real money moved.",
+                     "payment", p.id, {"sandbox_txn_id": txn_id})
+    db.commit()
+    return {"transaction": {"id": txn.id, "sandbox_txn_id": txn_id, "status": txn.status, "amount": txn.amount},
+            "payment": _out(db, p), "sandbox": True}

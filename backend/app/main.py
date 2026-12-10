@@ -7,6 +7,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 from app.api import auth as auth_router
+from app.api import assistant as assistant_router
+from app.api import core as core_router
+from app.api import invoices as invoices_router
+from app.api import payments as payments_router
 from app.config import get_settings
 
 logging.basicConfig(level=logging.INFO)
@@ -17,6 +21,7 @@ async def lifespan(_app: FastAPI):
     if settings.create_tables:
         from app.database.session import Base, engine
         import app.models.user  # noqa: F401
+        import app.models.business  # noqa: F401
         Base.metadata.create_all(bind=engine)
     yield
 
@@ -54,3 +59,7 @@ def health():
 
 
 app.include_router(auth_router.router)
+app.include_router(core_router.router)
+app.include_router(invoices_router.router)
+app.include_router(payments_router.router)
+app.include_router(assistant_router.router)

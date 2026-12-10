@@ -1,0 +1,84 @@
+"""ONE assistant + NEXUS intents + KAI numbers (deterministic, rule-based).
+
+LLMClient: provider-agnostic interface. With no LLM_API_KEY the app runs in
+rule_based mode (regex intents over real DB numbers) and works fully offline.
+Financial/payment actions are never executed from chat text alone — the
+assistant only explains and links to the confirmation UI.
+"""
+import re
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from app.engines import audit as audit_engine
+from app.engines.verification import budget_status
+from app.models.business import Expense, Invoice, Payment, Sale, Supplier
+
+
+def llm_mode() -> str:
+    from app.config import get_settings
+    s = get_settings()
+    return f"{s.llm_provider} (configured)" if s.llm_api_key else "rule_based (offline, no LLM key)"
+
+
+def answer(db: Session, business_id: str, text: str, lang: str = "en") -> dict:
+    t = text.lower()
+    intent, reply, actions = "help", "", []
+    bs = budget_status(db, business_id)
+
+    weekly_spend = float(db.scalar(select(func.coalesce(func.sum(Expense.amount), 0)).where(Expense.business_id == business_id)) or 0)
+
+    if any(k in t for k in ["budget", "kharch", "खर्च", "बजेट", "बजेट", "खर्चा"]):
+        intent = "weekly_budget"
+        if bs["configured"]:
+            reply = (f"Is hafte ka budget: ₹{bs['limit']:,.0f}. Kharch hua: ₹{bs['used']:,.0f}. "
+                     f"Bacha hua: ₹{bs['remaining']:,.0f}." if lang == "hi" else
+                     f"या आठवड्याचे बजेट: ₹{bs['limit']:,.0f}. खर्च: ₹{bs['used']:,.0f}. शिल्लक: ₹{bs['remaining']:,.0f}." if lang == "mr" else
+                     f"This week's budget: ₹{bs['limit']:,.0f} limit, ₹{bs['used']:,.0f} used, ₹{bs['remaining']:,.0f} remaining.")
+        else:
+            reply = "Abhi weekly budget set nahi hai. Budgets page se ₹30,000 jaisa limit set karein." if lang == "hi" else "No weekly budget is configured yet. Set one on the Budgets page."
+        actions = [{"label": "Open Budgets", "path": "/budgets"}]
+    elif any(k in t for k in ["pending", "approval", "approve", "pratiksha", "मंजूरी", "मंजुरी", "pending approvals"]):
+        n = db.scalar(select(func.count()).select_from(Payment).where(Payment.business_id == business_id, Payment.status == "pending_approval")) or 0
+        intent = "pending_approvals"
+        reply = (f"{n} payment(s) aapki manzoori ka intezaar kar rahe hain." if lang == "hi" else
+                 f"{n} देयके तुमच्या मंजुरीसाठी प्रलंबित आहेत." if lang == "mr" else
+                 f"{n} payment(s) are waiting for your approval.")
+        actions = [{"label": "Open Payment Center", "path": "/payments"}]
+    elif any(k in t for k in ["supplier", "dues", "dena", "देणे", "येणे", "उधारी"]):
+        sups = db.scalars(select(Supplier).where(Supplier.business_id == business_id)).all()
+        intent = "supplier_dues"
+        dues = db.execute(select(Invoice.supplier_id, func.sum(Invoice.total_amount)).where(
+            Invoice.business_id == business_id, Invoice.status.in_(["pending_approval", "approved", "on_hold"]))
+            .group_by(Invoice.supplier_id)).all()
+        by_id = {s.id: s.name for s in sups}
+        lines = [f"{by_id.get(sid, 'Unknown supplier')}: ₹{amt:,.0f}" for sid, amt in dues if amt]
+        reply = ("Supplier dues:\n" + "\n".join(lines)) if lines else "Koi supplier dues pending nahi hain." if lang == "hi" else ("कोणतीही supplier देणी प्रलंबित नाहीत." if lang == "mr" else "No pending supplier dues.")
+        actions = [{"label": "Open Suppliers", "path": "/suppliers"}]
+    elif any(k in t for k in ["invoice", "check", "bill", "पावती", "बिल"]):
+        invs = db.scalars(select(Invoice).where(Invoice.business_id == business_id).order_by(Invoice.created_at.desc()).limit(3)).all()
+        intent = "invoice_status"
+        reply = "Recent invoices:\n" + "\n".join(
+            f"{i.invoice_number or i.id[:8]} — ₹{i.total_amount:,.0f} — {i.status}" for i in invs) if invs else "Abhi koi invoice upload nahi hua." if lang == "hi" else "No invoices uploaded yet — upload one from the Invoices page."
+        actions = [{"label": "Open Invoices", "path": "/invoices"}]
+    elif any(k in t for k in ["sales", "revenue", "profit", "kamai", "नफा", "विक्री"]):
+        sal = float(db.scalar(select(func.coalesce(func.sum(Sale.amount), 0)).where(Sale.business_id == business_id)) or 0)
+        intent = "sales_profit"
+        reply = (f"Kul bikri: ₹{sal:,.0f}. Kharch: ₹{weekly_spend:,.0f}. Napha (sales-expenses): ₹{sal - weekly_spend:,.0f}." if lang == "hi" else
+                 f"Total sales: ₹{sal:,.0f}. Expenses: ₹{weekly_spend:,.0f}. Profit: ₹{sal - weekly_spend:,.0f}.")
+        actions = [{"label": "Open Analytics", "path": "/analytics"}]
+    elif any(k in t for k in ["hello", "hi", "namaste", "नमस्कार", "नमस्ते"]):
+        intent = "greeting"
+        reply = "Namaste! Main ONE hoon, aapka digital munim. Poochhein: 'is week kitna kharch hua?', 'pending approvals dikhao', 'supplier dues batao'." if lang == "hi" else "Namaskar! I am ONE, your digital munim. Ask me about weekly budget, pending approvals, supplier dues or invoices."
+    else:
+        reply = ("Main ye kar sakta hoon: is week ka kharch/budget batao, pending approvals dikhao, "
+                 "supplier dues batao, recent invoices batao. Koi payment sirf is chat se approve nahi hoti — confirmation Payment Center mein hota hai.")
+    return {"intent": intent, "reply": reply, "actions": actions, "mode": llm_mode(), "language": lang}
+
+
+def handle(db: Session, business_id: str, actor: str, text: str, lang: str = "en") -> dict:
+    out = answer(db, business_id, text, lang)
+    audit_engine.log(db, business_id, actor, "assistant.message",
+                     f"ONE answered intent={out['intent']} ({lang}).", "assistant", None,
+                     {"message_preview": re.sub(r"\d{6,}", "XXXXXX", text)[:120]})
+    db.commit()
+    return out

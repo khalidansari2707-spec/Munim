@@ -1,0 +1,4 @@
+Payment Successful
+Amount: 15000.00
+To: Pacific Wholesale Foods
+UPI Ref: SYNTHETIC123 (fake screenshot text, not an invoice)

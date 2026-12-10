@@ -1,0 +1,143 @@
+"""Demo seed: `python -m app.seed` (idempotent). All data synthetic."""
+import hashlib
+import os
+from datetime import date, timedelta
+
+from sqlalchemy import select
+
+from app.database.session import Base, SessionLocal, engine, new_uuid
+import app.models.user  # noqa: F401
+from app.models.business import (
+    Budget, Expense, Invoice, InvoiceItem, Payment, POItem, PurchaseOrder, Sale,
+    Supplier, SupplierBankAccount,
+)
+from app.engines import audit as audit_engine
+from app.models.user import Business, User
+from app.utils.security import hash_password
+from app.engines.verification import account_fingerprint, verify_invoice
+from app.database.session import utcnow
+
+DEMO_EMAIL = "demo@munim.local"
+DEMO_PASSWORD = "password123"
+
+
+def run():
+    Base.metadata.create_all(bind=engine)
+    db = SessionLocal()
+    try:
+        if db.scalar(select(User).where(User.email == DEMO_EMAIL)):
+            print("Seed already present (demo@munim.local). Nothing to do.")
+            return
+        today = utcnow().date()
+        biz = Business(id=new_uuid(), name="Sharma Kirana Store (Demo)", gstin="27AAECM1234F1Z5",
+                       address="MG Road, Pune (synthetic)", currency="INR", default_language="en")
+        db.add(biz); db.flush()
+        owner = User(id=new_uuid(), email=DEMO_EMAIL, password_hash=hash_password(DEMO_PASSWORD),
+                     full_name="Demo Owner", role="owner", preferred_language="en", business_id=biz.id)
+        staff = User(id=new_uuid(), email="staff@munim.local", password_hash=hash_password(DEMO_PASSWORD),
+                     full_name="Demo Staff", role="staff", preferred_language="hi", business_id=biz.id)
+        biz.owner_id = owner.id
+        db.add_all([owner, staff]); db.flush()
+
+        week_start = today - timedelta(days=today.weekday())
+        db.add(Budget(id=new_uuid(), business_id=biz.id, period="weekly", week_start=week_start,
+                      limit_amount=30000, is_hard_limit=True, allow_override=False))
+
+        supplier_specs = [
+            ("Pacific Wholesale Foods", "27AAKCP5678A1Z2", "9812345670", "123456789012", "SBIN0123456", 90),
+            ("National Dairy Supplies", "27AAECN9012B1Z3", "9822345671", "223456789012", "HDFC0123456", 85),
+            ("Golden Grain Traders", "27AAFCG3456C1Z4", "9832345672", "323456789012", "ICIC0123456", 80),
+            ("Fresh Vegetable Mart", "27AAHFV7890D1Z5", "9842345673", "423456789012", "PUNB0123456", 75),
+            ("Metro Household Goods", None, "9852345674", "523456789012", "SBIN0654321", 40),
+        ]
+        suppliers = {}
+        for i, (name, gstin, phone, acct, ifsc, trust) in enumerate(supplier_specs):
+            s = Supplier(id=new_uuid(), business_id=biz.id, name=name, gstin=gstin, phone=phone,
+                         status="known" if i < 4 else "new", trust_score=trust, created_by=owner.id)
+            db.add(s); db.flush()
+            db.add(SupplierBankAccount(id=new_uuid(), supplier_id=s.id, account_holder=name,
+                                       bank_name="Synthetic Bank", account_number_masked="****" + acct[-4:],
+                                       account_fingerprint=account_fingerprint(acct), ifsc=ifsc,
+                                       is_active=True, verified_at=utcnow(), verified_by=owner.id,
+                                       effective_from=utcnow() - timedelta(days=90)))
+            suppliers[name] = s
+        db.flush()
+
+        # 8 weeks of sales/expenses (deterministic)
+        cats = ["rent", "electricity", "transport", "packaging", "salary"]
+        for w in range(8):
+            d = today - timedelta(days=w * 7 + 2)
+            db.add(Sale(id=new_uuid(), business_id=biz.id, txn_date=d, category="retail",
+                        amount=38000 + w * 700, party="Retail counter", payment_mode="upi"))
+            for j, c in enumerate(cats):
+                db.add(Expense(id=new_uuid(), business_id=biz.id, txn_date=d - timedelta(days=j),
+                               category=c, amount=900 + w * 120 + j * 250, party=c, payment_mode="bank"))
+
+        pac = suppliers["Pacific Wholesale Foods"]
+        po = PurchaseOrder(id=new_uuid(), business_id=biz.id, supplier_id=pac.id, po_number="PO-1001",
+                           status="open", issue_date=today, expected_total=15000)
+        db.add(po); db.flush()
+        db.add(POItem(id=new_uuid(), po_id=po.id, description="Atta 10kg bag", sku="ATTA10", quantity=25,
+                      unit_price=520, tax_rate=5, line_total=13650))
+        db.add(POItem(id=new_uuid(), po_id=po.id, description="Sugar 1kg", sku="SUG001", quantity=25,
+                      unit_price=54, tax_rate=0, line_total=1350))
+        db.commit()
+
+        def make_invoice(number, total_text_items, bank_acct, ifsc, supplier_name, gstin, total, dt):
+            items_total = sum(i[3] for i in total_text_items)
+            inv = Invoice(
+                id=new_uuid(), business_id=biz.id, supplier_id=pac.id, invoice_number=number,
+                invoice_date=dt, subtotal=items_total, tax_total=0, total_amount=total,
+                bank_details_on_invoice={"account_number": bank_acct,
+                                         "account_fingerprint": account_fingerprint(bank_acct), "ifsc": ifsc},
+                file_path=None, file_sha256=hashlib.sha256(number.encode()).hexdigest(),
+                status="extracted", supplier_name_raw=supplier_name, supplier_gstin_raw=gstin,
+                extraction_confidence=1.0, raw_extracted_json={"po_number": "PO-1001"})
+            db.add(inv); db.flush()
+            for desc, qty, price, lt in total_text_items:
+                db.add(InvoiceItem(id=new_uuid(), invoice_id=inv.id, description=desc, quantity=qty,
+                                   unit_price=price, tax_rate=0, line_total=lt))
+            db.commit()
+            res = verify_invoice(db, inv)
+            if res["decision"] in ("PENDING_OWNER_APPROVAL", "REVIEW", "HOLD"):
+                db.add(Payment(id=new_uuid(), business_id=biz.id, invoice_id=inv.id,
+                               amount=inv.total_amount, status="pending_approval"))
+            audit_engine.log(db, biz.id, "seed", "invoice.verified",
+                             f"Invoice '{number}': {res['decision']} (risk {res['risk_level']}).", "invoice", inv.id)
+            db.commit()
+            print(f"seed invoice {number}: {res['decision']} risk={res['risk_level']}")
+            return inv
+
+        # 1 clean invoice matching PO (total = 13650+1350 = 15000, tax ignored in items to match PO totals)
+        make_invoice("INV-1001", [("Atta 10kg bag", 25, 520, 13650), ("Sugar 1kg", 25, 54, 1350)],
+                     "123456789012", "SBIN0123456", "Pacific Wholesale Foods", "27AAKCP5678A1Z2", 15000, today)
+        # sample files for upload demo
+        _write_samples()
+        print(f"Seed done. Login: {DEMO_EMAIL} / {DEMO_PASSWORD} (owner), staff@munim.local / {DEMO_PASSWORD} (staff)")
+    finally:
+        db.close()
+
+
+def _write_samples():
+    out = os.path.join(os.path.dirname(__file__), "..", "..", "synthetic_data", "samples")
+    os.makedirs(out, exist_ok=True)
+    txt = (
+        "From: Pacific Wholesale Foods\nGSTIN: 27AAKCP5678A1Z2\nInvoice No: INV-1001\nDate: "
+        f"{utcnow().date().strftime('%d-%m-%Y')}\nPurchase Order No: PO-1001\n"
+        "Atta 10kg bag | 25 | 546.00 | 13650.00\nSugar 1kg | 25 | 54.00 | 1350.00\n"
+        "Subtotal: 15000.00\nGST: 0.00\nTotal: 15000.00\nAccount Number: 123456789012\nIFSC: SBIN0123456\nBank: Synthetic Bank\n"
+    )
+    with open(os.path.join(out, "clean_invoice.txt"), "w", encoding="utf-8") as f:
+        f.write(txt)
+    try:
+        import fitz
+        doc = fitz.open()
+        page = doc.new_page()
+        page.insert_text((40, 40), txt)
+        doc.save(os.path.join(out, "clean_invoice.pdf"))
+    except Exception as e:
+        print(f"(PyMuPDF sample PDF skipped: {e})")
+
+
+if __name__ == "__main__":
+    run()

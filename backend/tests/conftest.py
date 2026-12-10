@@ -11,6 +11,7 @@ from sqlalchemy.pool import StaticPool
 
 from app.database.session import Base, get_db
 import app.models.user  # noqa: F401
+import app.models.business  # noqa: F401
 from app.main import app
 
 engine = create_engine(

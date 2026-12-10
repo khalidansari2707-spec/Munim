@@ -39,4 +39,52 @@ export const api = {
   me: () => call<User>("/auth/me"),
   getBusiness: () => call<Business>("/business"),
   updateBusiness: (b: object) => call<Business>("/business", { method: "PUT", body: JSON.stringify(b) }),
+  // suppliers / POs / budgets
+  suppliers: () => call<any[]>("/suppliers"),
+  supplier: (id: string) => call<any>(`/suppliers/${id}`),
+  createSupplier: (b: object) => call<any>("/suppliers", { method: "POST", body: JSON.stringify(b) }),
+  updateSupplier: (id: string, b: object) => call<any>(`/suppliers/${id}`, { method: "PUT", body: JSON.stringify(b) }),
+  addBank: (id: string, b: object) => call<any>(`/suppliers/${id}/bank-accounts`, { method: "POST", body: JSON.stringify(b) }),
+  verifySupplier: (id: string) => call<any>(`/suppliers/${id}/verify`, { method: "POST" }),
+  purchaseOrders: () => call<any[]>("/purchase-orders"),
+  createPO: (b: object) => call<any>("/purchase-orders", { method: "POST", body: JSON.stringify(b) }),
+  budgetStatus: () => call<any>("/budgets/status"),
+  weeklyBudget: () => call<any>("/budgets/weekly"),
+  putBudget: (b: object) => call<any>("/budgets/weekly", { method: "PUT", body: JSON.stringify(b) }),
+  expenses: () => call<any[]>("/expenses"),
+  createExpense: (b: object) => call<any>("/expenses", { method: "POST", body: JSON.stringify(b) }),
+  sales: () => call<any[]>("/sales"),
+  createSale: (b: object) => call<any>("/sales", { method: "POST", body: JSON.stringify(b) }),
+  customers: () => call<any[]>("/customers"),
+  createCustomer: (b: object) => call<any>("/customers", { method: "POST", body: JSON.stringify(b) }),
+  createStaff: (b: object) => call<any>("/business/staff", { method: "POST", body: JSON.stringify(b) }),
+  // invoices
+  invoices: () => call<any[]>("/invoices"),
+  invoice: (id: string) => call<any>(`/invoices/${id}`),
+  verifyInvoice: (id: string) => call<any>(`/invoices/${id}/verify`, { method: "POST" }),
+  updateInvoiceFields: (id: string, b: object) => call<any>(`/invoices/${id}/fields`, { method: "PUT", body: JSON.stringify(b) }),
+  uploadInvoice: async (file: File) => {
+    const fd = new FormData(); fd.append("file", file);
+    const headers: Record<string, string> = {};
+    if (tokenStore.access) headers.Authorization = `Bearer ${tokenStore.access}`;
+    const res = await fetch(`${BASE}/invoices/upload`, { method: "POST", headers, body: fd });
+    if (!res.ok) throw new Error((await res.json().catch(() => ({ detail: "Upload failed" }))).detail);
+    return res.json();
+  },
+  // payments
+  pendingPayments: () => call<any[]>("/payments/pending"),
+  payment: (id: string) => call<any>(`/payments/${id}`),
+  decide: (id: string, b: object) => call<any>(`/payments/${id}/decision`, { method: "POST", body: JSON.stringify(b) }),
+  simulate: (id: string) => call<any>(`/payments/${id}/simulate`, { method: "POST" }),
+  transactions: () => call<any[]>("/transactions"),
+  // analytics / assistant / audit
+  summary: () => call<any>("/analytics/summary"),
+  weeklySpend: () => call<any[]>("/analytics/weekly-spend"),
+  pnl: () => call<any>("/analytics/pnl"),
+  cashflow: () => call<any>("/analytics/cashflow"),
+  assistant: (message: string, language: string) => call<any>("/assistant/message", { method: "POST", body: JSON.stringify({ message, language }) }),
+  assistantHistory: () => call<any[]>("/assistant/history"),
+  audit: () => call<any[]>("/audit?limit=200"),
+  auditVerify: () => call<any>("/audit/verify"),
 };
+export const apiBase = BASE;

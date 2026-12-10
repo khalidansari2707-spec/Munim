@@ -8,5 +8,8 @@ argon2-cffi>=23.1
 alembic>=1.13
 psycopg[binary]>=3.2
 python-multipart>=0.0.9
-# Phase 3+ (OCR) and Phase 4+ (LLM) deps are added when those engines land,
-# behind OCR_ENGINE / LLM_PROVIDER flags, to keep the dev install light.
+PyMuPDF>=1.24
+Pillow>=10.0
+# OCR: pytesseract is used only if the system Tesseract binary is present
+# (eng+hin+mar). PaddleOCR stays optional behind OCR_ENGINE=paddle.
+# LLM: provider is env-configured (LLM_PROVIDER/LLM_API_KEY); unset = rule_based.

@@ -1,0 +1,12 @@
+From: Pacific Wholesale Foods
+GSTIN: 27AAKCP5678A1Z2
+Invoice No: INV-1003
+Date: 10-12-2026
+Purchase Order No: PO-1001
+Atta 10kg bag | 25 | 546.00 | 13650.00
+Sugar 1kg | 25 | 54.00 | 1350.00
+Subtotal: 15000.00
+Total: 15000.00
+Account Number: 999888777666
+IFSC: HDFC9999999
+Bank: Unknown Bank
