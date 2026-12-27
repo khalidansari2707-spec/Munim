@@ -36,10 +36,11 @@ export function SuppliersPage() {
               <span className="text-sm text-slate-500">{s.gstin || ""} {s.phone || ""}</span>
             </div>
             {user?.role === "owner" && (
-              <div className="mt-3 grid gap-2 sm:grid-cols-5">
+              <div className="mt-3 grid gap-2 sm:grid-cols-6">
                 <input className={inp} placeholder={t("bank_name")} aria-label={t("bank_name")} value={bank[s.id]?.bank_name ?? ""} onChange={(e) => setBank({ ...bank, [s.id]: { ...bank[s.id], bank_name: e.target.value } })} />
                 <input className={inp} placeholder={t("account_number")} aria-label={t("account_number")} value={bank[s.id]?.account_number ?? ""} onChange={(e) => setBank({ ...bank, [s.id]: { ...bank[s.id], account_number: e.target.value } })} />
                 <input className={inp} placeholder="IFSC" aria-label="IFSC" value={bank[s.id]?.ifsc ?? ""} onChange={(e) => setBank({ ...bank, [s.id]: { ...bank[s.id], ifsc: e.target.value } })} />
+                <input className={inp} placeholder="UPI ID (e.g. shop@okaxis)" aria-label="UPI ID" value={bank[s.id]?.upi_id ?? ""} onChange={(e) => setBank({ ...bank, [s.id]: { ...bank[s.id], upi_id: e.target.value } })} />
                 <button className="rounded bg-slate-800 px-3 py-1 text-white" onClick={async () => { await api.addBank(s.id, bank[s.id] ?? {}); inv(); }}>{t("add_bank")}</button>
                 <button className="rounded border px-3 py-1" onClick={async () => { await api.verifySupplier(s.id); inv(); }}>{t("verify_supplier")}</button>
               </div>
@@ -120,8 +121,9 @@ export function SettingsPage() {
   const { user } = useAuth();
   const biz = useQuery({ queryKey: ["business"], queryFn: api.getBusiness });
   const [f, setF] = useState<any>(null);
+  const [savedMsg, setSavedMsg] = useState("");
   const [staff, setStaff] = useState({ email: "", password: "", full_name: "" });
-  const v = f ?? biz.data ?? { name: "", gstin: "", address: "" };
+  const v = f ?? biz.data ?? { name: "", gstin: "", address: "", auto_pay_enabled: false, auto_pay_limit: 0 };
   return (
     <main className="mx-auto max-w-4xl p-4">
       <h1 className="text-2xl font-bold">{t("settings")}</h1>
@@ -131,7 +133,45 @@ export function SettingsPage() {
         <label className="mt-2 block">GSTIN<input className={inp} value={v.gstin ?? ""} onChange={(e) => setF({ ...v, gstin: e.target.value })} /></label>
         <label className="mt-2 block">{t("address")}<input className={inp} value={v.address ?? ""} onChange={(e) => setF({ ...v, address: e.target.value })} /></label>
         <div className="mt-2"><LanguageSelector /></div>
-        <button className={btn + " mt-3"} onClick={async () => { await api.updateBusiness(v); qc.invalidateQueries({ queryKey: ["business"] }); }}>{t("save")}</button>
+        {user?.role === "owner" && (
+          <div className="mt-4 rounded-lg border border-amber-300 bg-amber-50 p-4">
+            <h3 className="font-semibold text-amber-900">Auto-Pay (TEST MODE only)</h3>
+            <p className="mt-1 text-xs text-amber-800">
+              Pays ONLY 100% clean, low-risk, high-confidence invoices matching PO, supplier, bank/UPI and weekly budget in the sandbox. Owner-corrected or unusual invoices ALWAYS require explicit owner approval.
+            </p>
+            <label className="mt-2 flex items-center gap-2 text-sm font-medium">
+              <input
+                type="checkbox"
+                checked={Boolean(v.auto_pay_enabled)}
+                onChange={(e) => setF({ ...v, auto_pay_enabled: e.target.checked })}
+              />
+              Enable TEST MODE auto-pay
+            </label>
+            <label className="mt-2 block text-sm">
+              Per-payment auto-pay limit (₹)
+              <input
+                className={inp}
+                type="number"
+                min={0}
+                value={v.auto_pay_limit ?? 0}
+                onChange={(e) => setF({ ...v, auto_pay_limit: Number(e.target.value) })}
+              />
+            </label>
+          </div>
+        )}
+        <button className={btn + " mt-3"} onClick={async () => {
+          setSavedMsg("");
+          await api.updateBusiness({
+            name: v.name,
+            gstin: v.gstin,
+            address: v.address,
+            auto_pay_enabled: Boolean(v.auto_pay_enabled),
+            auto_pay_limit: Number(v.auto_pay_limit ?? 0),
+          });
+          qc.invalidateQueries({ queryKey: ["business"] });
+          setSavedMsg(t("saved"));
+        }}>{t("save")}</button>
+        {savedMsg && <span className="ml-2 text-emerald-700">{savedMsg}</span>}
         <p className="mt-2 text-sm">{user?.email} · {user?.role}</p>
       </section>
       {user?.role === "owner" && (

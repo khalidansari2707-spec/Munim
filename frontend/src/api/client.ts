@@ -2,7 +2,7 @@ const BASE = import.meta.env.VITE_API_BASE ?? "http://localhost:8000";
 
 export interface User { id: string; email: string; full_name: string; role: string; preferred_language: string; business_id: string; }
 export interface TokenOut { access_token: string; refresh_token: string; token_type: string; user: User; }
-export interface Business { id: string; name: string; gstin: string | null; address: string | null; currency: string; default_language: string; }
+export interface Business { id: string; name: string; gstin: string | null; address: string | null; currency: string; default_language: string; auto_pay_enabled?: boolean; auto_pay_limit?: number; }
 
 const ACCESS_KEY = "munim_access";
 const REFRESH_KEY = "munim_refresh";

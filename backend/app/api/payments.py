@@ -228,7 +228,7 @@ def maybe_auto_pay_sandbox(db: Session, biz, inv: Invoice, ver_result: dict) -> 
     if inv.extraction_confidence < 0.8:
         return None
     raw = inv.raw_extracted_json or {}
-    if raw.get("injection_flag") or raw.get("total_from_fallback"):
+    if raw.get("injection_flag") or raw.get("total_from_fallback") or raw.get("owner_corrected"):
         return None
     # Require explicit passing supplier, bank/upi, duplicate, po_match, AND budget checks
     names = {c.get("name") for c in checks}

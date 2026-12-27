@@ -81,6 +81,8 @@ def _add_and_verify(db, biz: Business, actor: str, filename: str, data: bytes):
                        amount=inv.total_amount, status="pending_approval"))
     db.flush()
     auto_txn = maybe_auto_pay_sandbox(db, biz, inv, res)
+    if auto_txn:
+        res = {**res, "decision": "AUTO_APPROVED"}
     audit_engine.log(db, biz.id, actor, "invoice.verified",
                      f"Invoice '{inv.invoice_number}': {res['decision']} (risk {res['risk_level']}).",
                      "invoice", inv.id)
@@ -233,9 +235,9 @@ UPI ID: pacific@okaxis
         hi_photo = open(os.path.join(ROOT, "synthetic_data", "multilang", "hi_clean_photo.png"), "rb").read()
         mr_photo = open(os.path.join(ROOT, "synthetic_data", "multilang", "mr_clean_photo.png"), "rb").read()
 
-        # 1. Clean English invoice -> AUTO-PAID in TEST MODE
+        # 1. Clean English invoice -> AUTO_APPROVED & paid in TEST MODE
         i1, e1, r1, t1 = _add_and_verify(db, biz, owner.email, "wk_clean.txt", clean_txt)
-        rows.append(("1_clean_paid", i1, e1, r1, "PENDING_OWNER_APPROVAL", "paid_mock", bool(t1)))
+        rows.append(("1_clean_paid", i1, e1, r1, "AUTO_APPROVED", "paid_mock", bool(t1)))
 
         # 2. Duplicate of #1 -> BLOCKED (duplicate beats budget)
         i2, e2, r2, t2 = _add_and_verify(db, biz, owner.email, "wk_dup.txt", clean_txt)
@@ -249,16 +251,15 @@ UPI ID: pacific@okaxis
         i4, e4, r4, t4 = _add_and_verify(db, biz, owner.email, "wk_changed_bank.txt", changed_bank_txt)
         rows.append(("4_new_bank_upi", i4, e4, r4, "HOLD", "on_hold", bool(t4)))
 
-        # 5. Hindi photo (raw Tesseract OCR, zero manual edits!) -> AUTO-PAID in TEST MODE
+        # 5. Hindi photo (raw Tesseract OCR, zero manual edits!) -> AUTO_APPROVED & paid in TEST MODE
         i5, e5, r5, t5 = _add_and_verify(db, biz, owner.email, "hi_clean_photo.png", hi_photo)
-        rows.append(("5_hindi_photo", i5, e5, r5, "PENDING_OWNER_APPROVAL", "paid_mock", bool(t5)))
+        rows.append(("5_hindi_photo", i5, e5, r5, "AUTO_APPROVED", "paid_mock", bool(t5)))
 
-        # 6. Marathi photo (raw Tesseract OCR): honestly HOLDs if 'तांदूळ' misread as 'AGS',
-        #    then owner corrects that single OCR item label -> re-verify -> PAID in TEST MODE!
+        # 6. Marathi photo (raw Tesseract OCR): honestly HOLDs if 'तांदूळ' misread as 'AGS'.
+        #    Owner corrects that single garbled item -> MUST NOT auto-pay! Needs explicit owner approval -> paid in TEST MODE!
         i6, e6, r6, t6 = _add_and_verify(db, biz, owner.email, "mr_clean_photo.png", mr_photo)
         mr_initial_decision = r6["decision"]
         if r6["decision"] == "HOLD":
-            # Owner checks photo and fixes the garbled Devanagari item name ('AGS 25 किलो' -> 'तांदूळ 25 किलो')
             for it_row in db.scalars(select(InvoiceItem).where(InvoiceItem.invoice_id == i6.id)).all():
                 if "ags" in it_row.description.lower():
                     it_row.description = "तांदूळ 25 किलो"
@@ -270,11 +271,26 @@ UPI ID: pacific@okaxis
                 pay6 = Payment(id=new_uuid(), business_id=biz.id, invoice_id=i6.id,
                                amount=i6.total_amount, status="pending_approval")
                 db.add(pay6); db.flush()
-            t6 = maybe_auto_pay_sandbox(db, biz, i6, r6_after)
+            # HARD CHECK: owner-corrected invoice must NEVER auto-pay
+            auto_attempt = maybe_auto_pay_sandbox(db, biz, i6, r6_after)
+            assert auto_attempt is None, "Owner-corrected invoice MUST NOT auto-pay!"
+            # Explicit owner approval + sandbox payment
+            now = utcnow()
+            pay6.status = "simulated_success"; pay6.decided_by = owner.id; pay6.decided_at = now
+            pay6.decision_note = "Explicit owner approval after fixing 1 OCR item name"
+            i6.status = "paid_mock"
+            db.add(Approval(id=new_uuid(), payment_id=pay6.id, action="approve",
+                            actor_id=owner.id, reason=pay6.decision_note))
+            db.add(Transaction(id=new_uuid(), payment_id=pay6.id, sandbox_txn_id="SBX-DEMO-MR301",
+                               status="simulated_success", amount=pay6.amount, simulated_at=now, signature="demo-mr-hmac"))
+            audit_engine.log(db, biz.id, owner.email, "payment.simulated",
+                             f"SANDBOX payment explicitly approved by owner for '{i6.invoice_number}': ₹{pay6.amount:,.2f} (SBX-DEMO-MR301).",
+                             "payment", pay6.id)
             db.commit()
-            rows.append(("6_marathi_photo", i6, e6, r6_after, "PENDING_OWNER_APPROVAL", "paid_mock", bool(t6), f"initial_ocr={mr_initial_decision} -> owner fixed 1 garbled item -> auto-paid"))
+            rows.append(("6_marathi_photo", i6, e6, r6_after, "PENDING_OWNER_APPROVAL", "paid_mock", False,
+                         f"initial_ocr={mr_initial_decision} -> owner fixed 1 garbled item -> auto_pay blocked -> explicit owner approve & sandbox paid"))
         else:
-            rows.append(("6_marathi_photo", i6, e6, r6, "PENDING_OWNER_APPROVAL", "paid_mock", bool(t6), f"direct_ocr={mr_initial_decision}"))
+            rows.append(("6_marathi_photo", i6, e6, r6, "AUTO_APPROVED", "paid_mock", bool(t6), f"direct_ocr={mr_initial_decision}"))
 
         # 7. Valid invoice stopped STRICTLY by weekly hard budget (remaining = ₹0 < ₹10,000!)
         i7, e7, r7, t7 = _add_and_verify(db, biz, owner.email, "wk_budget.txt", valid_over_budget_txt)

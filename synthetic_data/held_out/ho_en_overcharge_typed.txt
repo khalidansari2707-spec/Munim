@@ -1,0 +1,12 @@
+From: Bharat Spice Mills
+GSTIN: 27AAFCB4411M1Z3
+Invoice No: INV-HO-102
+Date: 27-12-2026
+Purchase Order No: PO-HO-101
+Haldi Powder 1kg | 10 | 310.00 | 3100.00
+Mirch Powder 1kg | 5 | 360.00 | 1800.00
+Subtotal: 4900.00
+Total: 4900.00
+Account Number: 445566778899
+IFSC: ICIC0004411
+UPI ID: bharatspice@okicici

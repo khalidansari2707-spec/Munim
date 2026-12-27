@@ -190,16 +190,17 @@ def verify(iid: str, user: User = Depends(get_current_user), db: Session = Depen
             db.add(Payment(id=new_uuid(), business_id=user.business_id, invoice_id=inv.id,
                            amount=inv.total_amount, status="pending_approval"))
     db.commit()
-    audit_engine.log(db, user.business_id, user.email, "invoice.verified",
-                     f"Invoice '{inv.invoice_number}': {result['decision']} (risk {result['risk_level']}).",
-                     "invoice", inv.id, {"decision": result["decision"], "risk": result["risk_level"]})
     # Owner-configured auto-pay (TEST MODE only): fires ONLY for 100% clean invoices within per-payment limit
     from app.api.payments import maybe_auto_pay_sandbox
     from app.models.user import Business
     biz = db.get(Business, user.business_id)
     auto_txn = maybe_auto_pay_sandbox(db, biz, inv, result) if biz else None
+    final_decision = "AUTO_APPROVED" if auto_txn else result["decision"]
+    audit_engine.log(db, user.business_id, user.email, "invoice.verified",
+                     f"Invoice '{inv.invoice_number}': {final_decision} (risk {result['risk_level']}).",
+                     "invoice", inv.id, {"decision": final_decision, "risk": result["risk_level"]})
     db.commit()
-    out = {"invoice": _invoice_out(db, inv), **result}
+    out = {"invoice": _invoice_out(db, inv), **result, "decision": final_decision}
     if auto_txn:
         out["auto_paid"] = True
         out["transaction"] = auto_txn

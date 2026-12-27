@@ -73,7 +73,7 @@ def test_autopay_fires_for_clean_invoice_within_limit_and_idempotent(client, reg
     up = client.post("/invoices/upload", headers=hdr,
                      files={"file": ("ap_ok.txt", _inv_txt().encode(), "text/plain")}).json()
     v = client.post(f"/invoices/{up['id']}/verify", headers=hdr).json()
-    assert v["decision"] == "PENDING_OWNER_APPROVAL"
+    assert v["decision"] == "AUTO_APPROVED"
     assert v["risk_level"] == "LOW"
     assert v["auto_paid"] is True
     assert v["transaction"]["sandbox_txn_id"].startswith("SBX-AUTO-")
@@ -136,3 +136,19 @@ def test_staff_cannot_enable_autopay(client, registered):
     st_hdr = {"Authorization": f"Bearer {st_login['access_token']}"}
     res = client.put("/business", headers=st_hdr, json={"auto_pay_enabled": True, "auto_pay_limit": 10000})
     assert res.status_code == 403
+
+
+def test_owner_corrected_invoice_never_autopays(client, registered):
+    hdr = {"Authorization": f"Bearer {registered['access_token']}"}
+    _setup_clean_env(client, hdr, budget_limit=50000, auto_pay_enabled=True, auto_pay_limit=50000)
+    up = client.post("/invoices/upload", headers=hdr,
+                     files={"file": ("ap_corr.txt", _inv_txt(inv_no="INV-AP-CORR").encode(), "text/plain")}).json()
+    # Owner edits/corrects a field -> marks owner_corrected=True
+    fix = client.put(f"/invoices/{up['id']}/fields", headers=hdr, json={"invoice_number": "INV-AP-CORR-FIXED"})
+    assert fix.status_code == 200
+    v = client.post(f"/invoices/{up['id']}/verify", headers=hdr).json()
+    # Even though clean, LOW risk, and within auto-pay limit, it MUST NOT auto-pay!
+    assert v["decision"] == "PENDING_OWNER_APPROVAL"
+    assert v.get("auto_paid") is not True
+    assert v["invoice"]["status"] == "pending_approval"
+    assert client.get("/transactions", headers=hdr).json() == []

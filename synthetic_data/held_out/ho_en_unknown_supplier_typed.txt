@@ -1,0 +1,11 @@
+From: Shadow Fake Traders
+GSTIN: 27AAKZZ1234Z1Z9
+Invoice No: INV-HO-999
+Date: 27-12-2026
+Purchase Order No: PO-HO-101
+Haldi Powder 1kg | 10 | 400.00 | 4000.00
+Subtotal: 4000.00
+Total: 4000.00
+Account Number: 777766665555
+IFSC: SBIN0007777
+UPI ID: shadow@ybl

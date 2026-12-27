@@ -1,0 +1,4 @@
+Payment Successful
+Amount: 4000.00
+To: Bharat Spice Mills
+UPI Ref: SYNTH999
