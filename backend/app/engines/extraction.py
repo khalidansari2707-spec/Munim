@@ -316,7 +316,7 @@ def extract_invoice(text: str, engine: str = "rule_based", ocr_confidence: float
             setattr(ex, attr, _date(m.group(1)))
 
     m = re.search(
-        r"(?:Account(?:\s*(?:Number|No\.?))?|खाता\s*(?:क्र\.?|क्रमांक|करमांक|नंबर|नं\.?)|खाते\s*(?:क्र\.?|क्रमांक|करमांक|नंबर|नं\.?)|बँक\s*खाते\s*(?:क्र\.?|क्रमांक|करमांक|नंबर)?|बैंक\s*खाता\s*(?:क्र\.?|क्रमांक|करमांक|नंबर)?)\s*[:\-]?\s*(\d[\d\s]{8,}\d)",
+        r"(?:Account(?:\s*(?:Number|No\.?))?|खाता\s*(?:क्र\.?|क्रमांक|नंबर|नं\.?)|खाते\s*(?:क्र\.?|क्रमांक|नंबर|नं\.?)|बँक\s*खाते\s*(?:क्र\.?|क्रमांक|नंबर)?|बैंक\s*खाता\s*(?:क्र\.?|क्रमांक|नंबर)?)\s*[:\-]?\s*(\d[\d\s]{8,}\d)",
         text, re.I,
     )
     if m:
@@ -339,7 +339,7 @@ def extract_invoice(text: str, engine: str = "rule_based", ocr_confidence: float
     for label, attr in (
         (r"Subtotal|उप[\-\s]?कुल|उप[\-\s]?एकूण", "subtotal"),
         (r"Tax\s*Total|GST|जीएसटी|टॅक्स", "tax_total"),
-        (r"Grand\s*Total|Total\s*Amount|Total\s*Payable|(?<!Sub)Total|कुल\s*राशि|कुल\s*रार्शा|कुल\s*रकम|कुल\s*योग|एकूण\s*रक्कम|एकूण\s*रककम|(?<!उप[\-\s])कुल|(?<!उप[\-\s])एकूण", "total_amount"),
+        (r"Grand\s*Total|Total\s*Amount|Total\s*Payable|(?<!Sub)Total|कुल\s*राशि|कुल\s*रकम|कुल\s*योग|एकूण\s*रक्कम|(?<!उप[\-\s])कुल|(?<!उप[\-\s])एकूण", "total_amount"),
     ):
         m = re.search(rf"(?:{label})\s*[:\-]?\s*{AMOUNT}", text, re.I)
         if m:

@@ -280,3 +280,26 @@ UPI ID: pacific@okaxis
     v_pdf = client.post(f"/invoices/{up_pdf['id']}/verify", headers=hdr).json()
     assert v_pdf["decision"] == "BLOCKED"
     assert any(c["name"] == "duplicate" and c["status"] == "failed" for c in v_pdf["checks"])
+
+
+def test_missing_invoice_number_holds(client, registered):
+    hdr = {"Authorization": f"Bearer {registered['access_token']}"}
+    s = _setup_supplier_and_budget(client, hdr, budget_limit=50000)
+    _make_po(client, hdr, s["id"], "PO-NOINV-1", qty=10, price=500)
+    txt = f"""From: Pacific Wholesale Foods
+GSTIN: 27AAKCP5678A1Z2
+Date: {date.today().strftime('%d-%m-%Y')}
+Purchase Order No: PO-NOINV-1
+Atta 10kg bag | 10 | 500.00 | 5000.00
+Subtotal: 5000.00
+Total: 5000.00
+Account Number: 123456789012
+IFSC: SBIN0123456
+UPI ID: pacific@okaxis
+"""
+    up = client.post("/invoices/upload", headers=hdr,
+                     files={"file": ("no_inv_no.txt", txt.encode(), "text/plain")}).json()
+    assert up["invoice_number"] is None
+    v = client.post(f"/invoices/{up['id']}/verify", headers=hdr).json()
+    assert v["decision"] == "HOLD"
+    assert any(c["name"] == "extraction" and c["status"] == "failed" and "invoice number" in c["message"].lower() for c in v["checks"])
