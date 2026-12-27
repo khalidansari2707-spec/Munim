@@ -147,6 +147,7 @@ class ExtractedInvoice(BaseModel):
     bank_ifsc: str | None = None
     bank_name: str | None = None
     upi_id: str | None = None
+    total_from_fallback: bool = False
     items: list[ExtractedItem] = []
     confidence: float = 0.0
     raw_text_preview: str = ""
@@ -351,6 +352,7 @@ def extract_invoice(text: str, engine: str = "rule_based", ocr_confidence: float
         if amounts:
             try:
                 ex.total_amount = _money(amounts[-1])
+                ex.total_from_fallback = True
             except ValueError:
                 pass
 

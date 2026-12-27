@@ -97,6 +97,7 @@ async def upload_invoice(
         file_path=path, file_sha256=sha, status="extracted", po_id=po_id,
         extraction_confidence=ex.confidence,
         raw_extracted_json={"po_number": ex.po_number, "injection_flag": ex.injection_flag,
+                            "total_from_fallback": ex.total_from_fallback,
                             "raw_text_preview": ex.raw_text_preview, "engine": ex.engine},
         supplier_name_raw=ex.supplier_name, supplier_gstin_raw=ex.supplier_gstin,
     )

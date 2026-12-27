@@ -133,6 +133,11 @@ def verify_invoice(db: Session, invoice: Invoice) -> dict:
                                    "Extraction confidence is low — please verify and correct the extracted fields against the document before approval.",
                                    {"confidence": invoice.extraction_confidence}))
         decisions.append("HOLD")
+    if (invoice.raw_extracted_json or {}).get("total_from_fallback") and not owner_corrected:
+        results.append(CheckResult("extraction_fallback", "warning", "high",
+                                   "Total amount was guessed by fallback scan (no explicit Total label found). Held for owner verification.",
+                                   {"total_from_fallback": True}))
+        decisions.append("HOLD")
     if items:
         line_sum = round(sum(i.line_total for i in items), 2)
         tax_calc = round(sum(i.line_total * i.tax_rate / 100 for i in items), 2)
@@ -190,8 +195,9 @@ def verify_invoice(db: Session, invoice: Invoice) -> dict:
         active = db.scalar(select(SupplierBankAccount).where(
             SupplierBankAccount.supplier_id == supplier.id, SupplierBankAccount.is_active.is_(True)))
         if not bank_on_inv.get("account_number") and not inv_fp and not inv_upi:
-            results.append(CheckResult("bank", "warning", "medium",
-                                       "No bank or UPI details found on this invoice. Pay only to the registered account after approval."))
+            results.append(CheckResult("bank", "warning", "high",
+                                       "No bank account, IFSC, or UPI details found on this invoice. Held for owner confirmation before paying."))
+            decisions.append("HOLD")
         elif not active:
             results.append(CheckResult("bank", "failed", "high",
                                        "This supplier has no verified bank account on record. Held until banking details are verified."))
@@ -200,6 +206,11 @@ def verify_invoice(db: Session, invoice: Invoice) -> dict:
             results.append(CheckResult("bank", "failed", "critical",
                                        "Bank details on this invoice do NOT match the supplier's registered account. Possible bank-change fraud — held for owner verification. Never auto-trust bank details printed on an invoice.",
                                        {"invoice_ifsc": bank_on_inv.get("ifsc"), "registered_ifsc": active.ifsc, "recently_changed": _recently_changed(db, active)}))
+            decisions.append("HOLD")
+        elif inv_fp and not bank_on_inv.get("ifsc"):
+            results.append(CheckResult("bank", "warning", "high",
+                                       "Bank account number is present but IFSC code is missing. Held for owner confirmation before paying.",
+                                       {"missing": "ifsc"}))
             decisions.append("HOLD")
         else:
             if inv_fp:
@@ -229,8 +240,21 @@ def verify_invoice(db: Session, invoice: Invoice) -> dict:
                                            f"UPI ID '{inv_upi}' matches the supplier's registered UPI ID.",
                                            {"upi_id": inv_upi}))
 
-    # 4. Duplicate check
+    # 4. Duplicate check (never auto-BLOCK a genuine repeat order with new invoice # AND new PO)
     dup_target = None
+    ambiguous_target = None
+    def _po_key(inv_obj: Invoice) -> str:
+        raw_po = ((inv_obj.raw_extracted_json or {}).get("po_number") or "").strip().upper()
+        if raw_po:
+            return raw_po
+        if inv_obj.po_id:
+            po_obj = db.get(PurchaseOrder, inv_obj.po_id)
+            if po_obj and po_obj.po_number:
+                return po_obj.po_number.strip().upper()
+            return str(inv_obj.po_id)
+        return ""
+
+    inv_po_ref = _po_key(invoice)
     others = db.scalars(select(Invoice).where(Invoice.business_id == invoice.business_id, Invoice.id != invoice.id)).all()
     for o in others:
         if invoice.file_sha256 and o.file_sha256 == invoice.file_sha256:
@@ -241,15 +265,28 @@ def verify_invoice(db: Session, invoice: Invoice) -> dict:
                 and abs((invoice.invoice_date - o.invoice_date).days) <= 30
                 and abs((invoice.total_amount or 0) - (o.total_amount or 0)) <= 1):
             dup_target = o; break
-        if (invoice.supplier_id and o.supplier_id == invoice.supplier_id and invoice.invoice_date and o.invoice_date
+        # Similar amount + same supplier + date within 7 days
+        if (invoice.supplier_id and o.supplier_id == invoice.supplier_id
+                and invoice.invoice_date and o.invoice_date
                 and abs((invoice.invoice_date - o.invoice_date).days) <= 7
-                and abs((invoice.total_amount or 0) - (o.total_amount or 0)) <= 1 and invoice.invoice_number and o.invoice_number == invoice.invoice_number):
-            dup_target = o; break
+                and abs((invoice.total_amount or 0) - (o.total_amount or 0)) <= 1):
+            o_po_ref = _po_key(o)
+            distinct_inv = bool(invoice.invoice_number and o.invoice_number and invoice.invoice_number != o.invoice_number)
+            distinct_po = bool(inv_po_ref and o_po_ref and inv_po_ref != o_po_ref)
+            if distinct_inv and distinct_po:
+                # Genuine repeat order: new invoice number AND new PO -> do NOT block or hold
+                continue
+            ambiguous_target = o
     if dup_target:
         results.append(CheckResult("duplicate", "failed", "critical",
                                    f"Duplicate! This matches invoice '{dup_target.invoice_number or dup_target.id}' already in your system. Payment blocked.",
                                    {"original_invoice_id": dup_target.id, "original_invoice_number": dup_target.invoice_number}))
         decisions.append("BLOCKED")
+    elif ambiguous_target:
+        results.append(CheckResult("duplicate", "warning", "high",
+                                   f"Possible duplicate of invoice '{ambiguous_target.invoice_number or ambiguous_target.id}' (same supplier, amount, and date within 7 days without distinct invoice # and PO). Held for owner review.",
+                                   {"possible_original_id": ambiguous_target.id, "possible_original_number": ambiguous_target.invoice_number}))
+        decisions.append("HOLD")
     else:
         results.append(CheckResult("duplicate", "passed", "low", "No duplicate invoice found (file, number, amount/date and content checks)."))
 
