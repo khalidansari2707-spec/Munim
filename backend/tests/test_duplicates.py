@@ -303,3 +303,32 @@ UPI ID: pacific@okaxis
     v = client.post(f"/invoices/{up['id']}/verify", headers=hdr).json()
     assert v["decision"] == "HOLD"
     assert any(c["name"] == "extraction" and c["status"] == "failed" and "invoice number" in c["message"].lower() for c in v["checks"])
+
+
+def test_wrong_but_existing_po_holds(client, registered):
+    """If OCR returns a WRONG but existing PO number, items/amounts won't match -> MUST HOLD."""
+    hdr = {"Authorization": f"Bearer {registered['access_token']}"}
+    s = _setup_supplier_and_budget(client, hdr, budget_limit=50000)
+    # PO-1001 is for Atta 10kg bag x 25 @ 546 = 13,650
+    _make_po(client, hdr, s["id"], "PO-1001", item_desc="Atta 10kg bag", qty=25, price=546)
+    # PO-2002 is for Sugar 1kg x 10 @ 50 = 500
+    _make_po(client, hdr, s["id"], "PO-2002", item_desc="Sugar 1kg", qty=10, price=50)
+
+    # Invoice actually contains Sugar 1kg x 10 = 500, but OCR misread PO as existing PO-1001
+    txt = f"""From: Pacific Wholesale Foods
+GSTIN: 27AAKCP5678A1Z2
+Invoice No: INV-WRONGPO-1
+Date: {date.today().strftime('%d-%m-%Y')}
+Purchase Order No: PO-1001
+Sugar 1kg | 10 | 50.00 | 500.00
+Subtotal: 500.00
+Total: 500.00
+Account Number: 123456789012
+IFSC: SBIN0123456
+UPI ID: pacific@okaxis
+"""
+    up = client.post("/invoices/upload", headers=hdr,
+                     files={"file": ("wrong_po.txt", txt.encode(), "text/plain")}).json()
+    v = client.post(f"/invoices/{up['id']}/verify", headers=hdr).json()
+    assert v["decision"] == "HOLD"
+    assert any(c["name"] == "po_match" and c["status"] == "failed" for c in v["checks"])

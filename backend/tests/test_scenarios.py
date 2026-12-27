@@ -108,7 +108,7 @@ def test_2_overcharge_vs_po_review(client, registered):
     client.put("/budgets/weekly", headers=hdr(h), json={"limit_amount": 30000, "is_hard_limit": True, "allow_override": False})
     inv = upload(client, h, invoice_text(number="INV-OVR", price=700.0, total=18850.0)).json()
     v = verify(client, h, inv["id"])
-    assert v["decision"] == "REVIEW"
+    assert v["decision"] == "HOLD"
     assert any(c["name"] == "po_match" and c["status"] == "failed" for c in v["checks"])
     assert v["po_diffs"]
 

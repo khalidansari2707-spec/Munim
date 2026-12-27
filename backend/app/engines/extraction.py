@@ -92,8 +92,50 @@ def _tessdata_config(pytesseract) -> tuple[str, str]:
     return "", lang
 
 
+def _ocr_image_eng_only(img) -> str:
+    """Second eng-only OCR pass strictly for ASCII code fields (PO, inv#, acct, IFSC, UPI)."""
+    try:
+        pytesseract = _configure_tesseract()
+        _tessdata_config(pytesseract)
+        return pytesseract.image_to_string(img, lang="eng", config="")
+    except Exception:
+        return ""
+
+
+def _merge_code_fields_from_eng(primary_text: str, eng_text: str) -> str:
+    """Append clean ASCII code-field lines from the eng-only OCR pass when missing/garbled."""
+    if not eng_text.strip():
+        return primary_text
+    extras: list[str] = []
+    # PO number: match explicit PO-XXXX token from eng pass (never guess from unrelated digits)
+    po_m = re.search(r"\b(PO[-/]\d{2,8})\b", eng_text, re.I)
+    if po_m:
+        po_val = po_m.group(1).upper()
+        if not re.search(r"\bPO[-/]\d{2,8}\b", primary_text, re.I):
+            extras.append(f"PO No: {po_val}")
+    # Invoice number
+    if not re.search(r"\bINV[-/][A-Za-z0-9\-/]+\b", primary_text, re.I):
+        inv_m = re.search(r"\b(INV[-/][A-Za-z0-9\-/]+)\b", eng_text, re.I)
+        if inv_m:
+            extras.append(f"Invoice No: {inv_m.group(1)}")
+    # IFSC
+    if not re.search(r"\b[A-Z]{4}0[A-Z0-9]{6}\b", primary_text):
+        ifsc_m = re.search(r"(?:IFSC)\s*[:\-]?\s*([A-Z]{4}[0O][A-Z0-9]{6})\b", eng_text, re.I)
+        if ifsc_m:
+            raw = ifsc_m.group(1).upper()
+            extras.append(f"IFSC: {raw[:4]}0{raw[5:]}")
+    # UPI ID (dot after '@' rejected by is_valid_upi_id)
+    if not extract_upi_id(primary_text):
+        upi_val = extract_upi_id(eng_text)
+        if upi_val:
+            extras.append(f"UPI ID: {upi_val}")
+    if extras:
+        return primary_text + "\n" + "\n".join(extras)
+    return primary_text
+
+
 def _ocr_image(img) -> tuple[str, float, str]:
-    """OCR a PIL image with Tesseract (eng+hin+mar). Returns (text, confidence_0_to_1, lang_used)."""
+    """OCR a PIL image with Tesseract (eng+hin+mar) + eng-only second pass for code fields."""
     pytesseract = _configure_tesseract()
     config, lang = _tessdata_config(pytesseract)
     data = pytesseract.image_to_data(img, lang=lang, config=config, output_type=pytesseract.Output.DICT)
@@ -121,6 +163,9 @@ def _ocr_image(img) -> tuple[str, float, str]:
     text = "\n".join(line.strip() for line in raw_lines if line.strip())
     if not text.strip():
         text = pytesseract.image_to_string(img, lang=lang, config=config)
+    # Second eng-only OCR pass for ASCII code fields (PO, invoice #, IFSC, UPI)
+    eng_text = _ocr_image_eng_only(img)
+    text = _merge_code_fields_from_eng(text, eng_text)
     mean_conf = round((sum(confs) / len(confs)) / 100.0, 2) if confs else 0.0
     return text, mean_conf, lang
 
@@ -293,6 +338,10 @@ def extract_invoice(text: str, engine: str = "rule_based", ocr_confidence: float
     )
     if m:
         ex.po_number = m.group(1).strip()
+    # Prefer clean explicit PO-XXXX token from eng-only second pass if primary looked garbled (e.g. '70-1001')
+    eng_po = re.search(r"\bPO\s*No\s*:\s*(PO[-/]\d{2,8})\b", text, re.I)
+    if eng_po and (not ex.po_number or not ex.po_number.upper().startswith("PO")):
+        ex.po_number = eng_po.group(1).upper()
 
     m = re.search(
         r"(?:From|Supplier|विक्रेता|पुरवठादार|सप्लायर|प्रेषक)\s*[:\-]\s*(.+)",
