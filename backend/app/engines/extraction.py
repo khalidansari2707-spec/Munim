@@ -21,8 +21,9 @@ OCR_LANGS = "eng+hin+mar"
 
 
 def normalize_devanagari_digits(text: str) -> str:
-    """Convert Devanagari digits (०-९) to ASCII digits (0-9) for reliable parsing."""
-    return text.translate(DEVANAGARI_DIGITS)
+    """Strip zero-width joiners/marks (e.g. Marathi ZWJ) and convert Devanagari digits (०-९ -> 0-9)."""
+    cleaned = text.replace("\u200c", "").replace("\u200d", "").replace("\ufeff", "")
+    return cleaned.translate(DEVANAGARI_DIGITS)
 
 
 UPI_TOKEN = r"[a-zA-Z0-9.\-_]{2,64}@[a-zA-Z0-9]{2,32}"
@@ -102,72 +103,88 @@ def _ocr_image_eng_only(img) -> str:
         return ""
 
 
-def _merge_code_fields_from_eng(primary_text: str, eng_text: str) -> str:
-    """Append clean ASCII code-field lines from the eng-only OCR pass when missing/garbled."""
-    if not eng_text.strip():
-        return primary_text
-    extras: list[str] = []
-    # PO number: match explicit PO-XXXX token from eng pass (never guess from unrelated digits)
-    po_m = re.search(r"\b(PO[-/]\d{2,8})\b", eng_text, re.I)
-    if po_m:
-        po_val = po_m.group(1).upper()
-        if not re.search(r"\bPO[-/]\d{2,8}\b", primary_text, re.I):
-            extras.append(f"PO No: {po_val}")
-    # Invoice number
-    if not re.search(r"\bINV[-/][A-Za-z0-9\-/]+\b", primary_text, re.I):
-        inv_m = re.search(r"\b(INV[-/][A-Za-z0-9\-/]+)\b", eng_text, re.I)
-        if inv_m:
-            extras.append(f"Invoice No: {inv_m.group(1)}")
-    # IFSC
-    if not re.search(r"\b[A-Z]{4}0[A-Z0-9]{6}\b", primary_text):
-        ifsc_m = re.search(r"(?:IFSC)\s*[:\-]?\s*([A-Z]{4}[0O][A-Z0-9]{6})\b", eng_text, re.I)
-        if ifsc_m:
-            raw = ifsc_m.group(1).upper()
-            extras.append(f"IFSC: {raw[:4]}0{raw[5:]}")
-    # UPI ID (dot after '@' rejected by is_valid_upi_id)
-    if not extract_upi_id(primary_text):
-        upi_val = extract_upi_id(eng_text)
-        if upi_val:
-            extras.append(f"UPI ID: {upi_val}")
-    if extras:
-        return primary_text + "\n" + "\n".join(extras)
-    return primary_text
+def _ocr_image(img) -> tuple[str, float, str, str]:
+    """OCR a PIL image with Tesseract (eng+hin+mar) + SEPARATE eng-only pass for code fields.
 
-
-def _ocr_image(img) -> tuple[str, float, str]:
-    """OCR a PIL image with Tesseract (eng+hin+mar) + eng-only second pass for code fields."""
+    Returns (primary_text, mean_conf_0_to_1, lang_used, eng_text).
+    Never appends eng_text into primary_text so totals/items can NEVER be polluted.
+    """
     pytesseract = _configure_tesseract()
     config, lang = _tessdata_config(pytesseract)
-    data = pytesseract.image_to_data(img, lang=lang, config=config, output_type=pytesseract.Output.DICT)
-    words: list[str] = []
+    # Use image_to_string (default psm 3) for cleaner line breaks & Devanagari spacing
+    text = pytesseract.image_to_string(img, lang=lang, config=config)
+    # Use image_to_data strictly to measure mean OCR confidence
     confs: list[float] = []
-    n = len(data.get("text", []))
-    prev_line = None
-    for i in range(n):
-        w = (data["text"][i] or "").strip()
-        if not w:
-            continue
-        line_key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
-        if prev_line is not None and line_key != prev_line:
-            words.append("\n")
-        prev_line = line_key
-        words.append(w)
-        try:
-            c = float(data["conf"][i])
-            if c >= 0:
-                confs.append(c)
-        except (ValueError, TypeError):
-            pass
-    # Join words cleanly without extra spaces around newlines
-    raw_lines = " ".join(words).split("\n")
-    text = "\n".join(line.strip() for line in raw_lines if line.strip())
-    if not text.strip():
-        text = pytesseract.image_to_string(img, lang=lang, config=config)
-    # Second eng-only OCR pass for ASCII code fields (PO, invoice #, IFSC, UPI)
+    try:
+        data = pytesseract.image_to_data(img, lang=lang, config=config, output_type=pytesseract.Output.DICT)
+        for i, w in enumerate(data.get("text", [])):
+            if not (w or "").strip():
+                continue
+            try:
+                c = float(data["conf"][i])
+                if c >= 0:
+                    confs.append(c)
+            except (ValueError, TypeError):
+                pass
+    except Exception:
+        pass
     eng_text = _ocr_image_eng_only(img)
-    text = _merge_code_fields_from_eng(text, eng_text)
     mean_conf = round((sum(confs) / len(confs)) / 100.0, 2) if confs else 0.0
-    return text, mean_conf, lang
+    return text, mean_conf, lang, eng_text
+
+
+def _has_devanagari_digits(raw_str: str) -> bool:
+    return any("\u0966" <= ch <= "\u096f" for ch in raw_str)
+
+
+def _apply_eng_code_fields(ex: "ExtractedInvoice", raw_primary_text: str, eng_text: str) -> None:
+    """Safely fill/repair ASCII code fields from the separate eng-only OCR pass.
+
+    Hard rules:
+    - Never overwrite a primary value that already came from Devanagari digits.
+    - Never touch supplier_name, invoice_date, items, subtotal, tax, or total_amount.
+    """
+    if not eng_text or not eng_text.strip():
+        return
+    # Invoice number: fill only if primary missed it
+    if not ex.invoice_number:
+        m = re.search(r"\b(INV[-/][A-Za-z0-9\-/]+)\b", eng_text, re.I)
+        if m:
+            ex.invoice_number = m.group(1)
+    # Bank IFSC: fill only if primary missed it
+    if not ex.bank_ifsc:
+        m = re.search(r"(?:IFSC)\s*[:\-]?\s*([A-Z]{4}[0O][A-Z0-9]{6})\b", eng_text, re.I)
+        if m:
+            raw = m.group(1).upper()
+            ex.bank_ifsc = raw[:4] + "0" + raw[5:]
+    # UPI ID: fill only if primary missed it (dots after '@' rejected as emails)
+    if not ex.upi_id:
+        u = extract_upi_id(eng_text)
+        if u:
+            ex.upi_id = u
+    # PO number: NEVER overwrite Devanagari digits with garbled eng-only digits (e.g. PO-2008)
+    raw_po_m = re.search(
+        r"(?:Purchase\s*Order\s*(?:No\.?|#)?|PO\s*(?:No\.?|#)|खरेदी\s*ऑर्डर\s*(?:क्र\.?|क्रमांक|नंबर|नं\.?)?|क्रय\s*आदेश\s*(?:क्र\.?|क्रमांक|नंबर|नं\.?)?|ऑर्डर\s*(?:क्र\.?|क्रमांक|नंबर|नं\.?)?)\s*[:#\-\.]?\s*([^\s\n]+)",
+        raw_primary_text, re.I,
+    )
+    raw_po_val = raw_po_m.group(1).strip() if raw_po_m else ""
+    primary_has_dev_digits = _has_devanagari_digits(raw_po_val)
+    eng_saw_po_prefix = bool(re.search(r"\bPO[-/][A-Za-z0-9]+", eng_text, re.I))
+
+    if ex.po_number and ex.po_number.upper().startswith("PO-"):
+        return  # primary already got a clean PO- code
+    if ex.po_number and primary_has_dev_digits:
+        # Primary read the Devanagari digits cleanly (e.g. '70-१००१' -> '70-1001'),
+        # while eng-only confirms the Latin prefix on that invoice is 'PO-'.
+        # Keep the PRIMARY digits strictly untouched; only repair the Latin 'PO-' prefix!
+        dm = re.search(r"[-/](\d{2,8})$", ex.po_number)
+        if dm and eng_saw_po_prefix:
+            ex.po_number = f"PO-{dm.group(1)}"
+        return
+    if not ex.po_number and not primary_has_dev_digits:
+        em = re.search(r"\b(PO[-/]\d{2,8})\b", eng_text, re.I)
+        if em:
+            ex.po_number = em.group(1).upper()
 
 
 class ExtractedItem(BaseModel):
@@ -255,8 +272,8 @@ def _unescape(s: str) -> str:
     return s.replace("\\n", "\n").replace("\\(", "(").replace("\\)", ")").replace("\\\\", "\\")
 
 
-def extract_text_with_confidence(filename: str, data: bytes) -> tuple[str, str, float | None]:
-    """Return (text, engine, ocr_confidence_0_to_1_or_None). Never raises."""
+def extract_text_with_eng_pass(filename: str, data: bytes) -> tuple[str, str, float | None, str]:
+    """Return (primary_text, engine, ocr_confidence_0_to_1_or_None, eng_code_text). Never raises."""
     lower = filename.lower()
     if lower.endswith(".pdf"):
         try:
@@ -264,58 +281,74 @@ def extract_text_with_confidence(filename: str, data: bytes) -> tuple[str, str, 
             doc = fitz.open(stream=data, filetype="pdf")
             text = "\n".join(page.get_text() for page in doc)
             if text.strip():
-                return text, "pymupdf_text_layer", None
-            # Scanned PDF without text layer: OCR ALL pages with Tesseract (eng+hin+mar)
+                return text, "pymupdf_text_layer", None, ""
+            # Scanned PDF without text layer: OCR ALL pages with Tesseract (eng+hin+mar) + separate eng pass
             try:
                 from PIL import Image  # type: ignore
                 page_texts: list[str] = []
+                page_eng_texts: list[str] = []
                 page_confs: list[float] = []
                 lang_used = "eng"
                 for page in doc:
                     pix = page.get_pixmap(dpi=200)
                     img = Image.open(io.BytesIO(pix.tobytes("png")))
-                    ptxt, pconf, lang_used = _ocr_image(img)
+                    ptxt, pconf, lang_used, peng = _ocr_image(img)
                     if ptxt.strip():
                         page_texts.append(ptxt)
                         page_confs.append(pconf)
+                    if peng.strip():
+                        page_eng_texts.append(peng)
                 combined = "\n".join(page_texts)
+                combined_eng = "\n".join(page_eng_texts)
                 avg_conf = round(sum(page_confs) / len(page_confs), 2) if page_confs else 0.0
                 if combined.strip():
-                    return combined, f"tesseract:{lang_used}", avg_conf
-                return "", f"tesseract_empty:{lang_used}", 0.0
+                    return combined, f"tesseract:{lang_used}", avg_conf, combined_eng
+                return "", f"tesseract_empty:{lang_used}", 0.0, combined_eng
             except Exception as exc:
-                return "", f"pdf_no_text_layer_ocr_unavailable:{type(exc).__name__}", 0.0
+                return "", f"pdf_no_text_layer_ocr_unavailable:{type(exc).__name__}", 0.0, ""
         except Exception:
             text = _pdf_text_naive(data)
-            return (text, "pdf_naive_text_layer", None) if text.strip() else ("", "pdf_parse_unavailable", 0.0)
+            return (text, "pdf_naive_text_layer", None, "") if text.strip() else ("", "pdf_parse_unavailable", 0.0, "")
     if lower.endswith((".jpg", ".jpeg", ".png")):
         try:
             from PIL import Image  # type: ignore
             img = Image.open(io.BytesIO(data))
-            txt, conf, lang_used = _ocr_image(img)
+            txt, conf, lang_used, eng_txt = _ocr_image(img)
             if txt.strip():
-                return txt, f"tesseract:{lang_used}", conf
-            return "", f"tesseract_empty:{lang_used}", 0.0
+                return txt, f"tesseract:{lang_used}", conf, eng_txt
+            return "", f"tesseract_empty:{lang_used}", 0.0, eng_txt
         except Exception as exc:
-            return "", f"ocr_unavailable_manual_correction_needed:{type(exc).__name__}", 0.0
+            return "", f"ocr_unavailable_manual_correction_needed:{type(exc).__name__}", 0.0, ""
     # txt / json / unknown
     try:
-        return data.decode("utf-8", errors="ignore"), "plain_text", None
+        return data.decode("utf-8", errors="ignore"), "plain_text", None, ""
     except Exception:
-        return "", "unreadable", 0.0
+        return "", "unreadable", 0.0, ""
+
+
+def extract_text_with_confidence(filename: str, data: bytes) -> tuple[str, str, float | None]:
+    """Backwards-compatible wrapper returning (text, engine, ocr_confidence)."""
+    text, engine, conf, _eng = extract_text_with_eng_pass(filename, data)
+    return text, engine, conf
 
 
 def extract_text(filename: str, data: bytes) -> tuple[str, str]:
     """Backwards-compatible wrapper returning (text, engine)."""
-    text, engine, _conf = extract_text_with_confidence(filename, data)
+    text, engine, _conf, _eng = extract_text_with_eng_pass(filename, data)
     return text, engine
 
 
-def extract_invoice(text: str, engine: str = "rule_based", ocr_confidence: float | None = None) -> ExtractedInvoice:
+def extract_invoice(
+    text: str,
+    engine: str = "rule_based",
+    ocr_confidence: float | None = None,
+    eng_code_text: str = "",
+) -> ExtractedInvoice:
     ex = ExtractedInvoice(engine=engine, raw_text_preview=text[:2000])
     if not text.strip():
         return ex
-    # Normalize Devanagari digits (०-९ -> 0-9) before structured field parsing
+    raw_primary_text = text.replace("\u200c", "").replace("\u200d", "").replace("\ufeff", "")
+    # Strip ZWJ/ZWNJ & normalize Devanagari digits (०-९ -> 0-9) before structured field parsing
     text = normalize_devanagari_digits(text)
     low = text.lower()
     ex.injection_flag = any(re.search(p, low) for p in INJECTION_PATTERNS)
@@ -333,15 +366,11 @@ def extract_invoice(text: str, engine: str = "rule_based", ocr_confidence: float
             ex.invoice_number = m.group(0)
 
     m = re.search(
-        r"(?:Purchase\s*Order\s*(?:No\.?|#)?|PO\s*(?:No\.?|#)|खरेदी\s*ऑर्डर\s*(?:क्र\.?|क्रमांक|नंबर|नं\.?)|क्रय\s*आदेश\s*(?:क्र\.?|क्रमांक|नंबर|नं\.?)|ऑर्डर\s*(?:क्र\.?|क्रमांक|नंबर|नं\.?))\s*[:#\-]?\s*([A-Za-z0-9\u0900-\u097F\-/]+)",
+        r"(?:Purchase\s*Order\s*(?:No\.?|#)?|PO\s*(?:No\.?|#)|खरेदी\s*ऑर्डर\s*(?:क्र\.?|क्रमांक|नंबर|नं\.?)|क्रय\s*आदेश\s*(?:क्र\.?|क्रमांक|नंबर|नं\.?)|ऑर्डर\s*(?:क्र\.?|क्रमांक|नंबर|नं\.?))\s*[:#\-\.]?\s*([A-Za-z0-9\u0900-\u097F\-/]+)",
         text, re.I,
     )
     if m:
         ex.po_number = m.group(1).strip()
-    # Prefer clean explicit PO-XXXX token from eng-only second pass if primary looked garbled (e.g. '70-1001')
-    eng_po = re.search(r"\bPO\s*No\s*:\s*(PO[-/]\d{2,8})\b", text, re.I)
-    if eng_po and (not ex.po_number or not ex.po_number.upper().startswith("PO")):
-        ex.po_number = eng_po.group(1).upper()
 
     m = re.search(
         r"(?:From|Supplier|विक्रेता|पुरवठादार|सप्लायर|प्रेषक)\s*[:\-]\s*(.+)",
@@ -394,8 +423,8 @@ def extract_invoice(text: str, engine: str = "rule_based", ocr_confidence: float
         if m:
             setattr(ex, attr, _money(m.group(1)))
     if ex.total_amount is None:
-        # Never fall back to digits inside IFSC, GSTIN, Account, UPI, Phone, or Date lines
-        skip_line = re.compile(r"\b(?:IFSC|GSTIN|Account|UPI|Date|Email|Phone|Tel)\b|खाता|खाते|दिनांक|आयएफएससी", re.I)
+        # Never fall back to digits inside IFSC, GSTIN, Account, UPI, Phone, PO, or Date lines
+        skip_line = re.compile(r"\b(?:IFSC|GSTIN|Account|UPI|Date|Email|Phone|Tel|PO\s*No|Purchase\s*Order)\b|खाता|खाते|दिनांक|आयएफएससी|ऑर्डर|आदेश", re.I)
         safe_lines = "\n".join(l for l in text.splitlines() if not skip_line.search(l))
         amounts = [a for a in re.findall(AMOUNT, safe_lines) if a.strip(",")]
         if amounts:
@@ -405,16 +434,22 @@ def extract_invoice(text: str, engine: str = "rule_based", ocr_confidence: float
             except ValueError:
                 pass
 
-    # item rows: description | qty | unit_price | tax% | line_total   (also comma separated)
+    # item rows: description | qty | unit_price [| tax%] | line_total  (keep '|' and ',' separate so '1000,00' is never split!)
     skip_words = ("total", "subtotal", "कुल", "एकूण", "उपकुल", "उप एकूण", "उप-कुल")
+    num_tok = r"₹?\s*([\d,]+\.\d{2}|[\d.]+,\d{2}|[\d,]+(?:\.\d+)?)"
+    pipe_pat = re.compile(rf"^\s*(.+?)\|\s*(\d+(?:\.\d+)?)\s*\|\s*{num_tok}\s*(?:\|\s*(\d+(?:\.\d+)?)\s*)?\|\s*{num_tok}\s*$")
+    comma_pat = re.compile(r"^\s*(.+?),\s*(\d+(?:\.\d+)?)\s*,\s*₹?\s*(\d+(?:\.\d+)?)\s*(?:,\s*(\d+(?:\.\d+)?)\s*)?,\s*₹?\s*(\d+(?:\.\d+)?)\s*$")
     for line in text.splitlines():
-        m = re.match(r"\s*(.+?)[|,]\s*(\d+(?:\.\d+)?)\s*[|,]\s*₹?\s*([\d,]+(?:\.\d+)?)\s*(?:[|,]\s*(\d+(?:\.\d+)?)\s*)?[|,]\s*₹?\s*([\d,]+(?:\.\d+)?)\s*$", line)
+        m = (pipe_pat if "|" in line else comma_pat).match(line)
         if m and not any(w in line.lower() for w in skip_words):
             desc = m.group(1).strip()
             if len(desc) >= 2:
                 qty, price, total = float(m.group(2)), _money(m.group(3)), _money(m.group(5))
                 tax = float(m.group(4)) if m.group(4) else 0.0
                 ex.items.append(ExtractedItem(description=desc, quantity=qty, unit_price=price, tax_rate=tax, line_total=total))
+
+    # Apply separate eng-only pass ONLY to missing/garbled ASCII code fields (never Devanagari digits, totals, or items)
+    _apply_eng_code_fields(ex, raw_primary_text, eng_code_text)
 
     fields = [ex.invoice_number, ex.supplier_name or ex.supplier_gstin, ex.invoice_date, ex.total_amount, bool(ex.items)]
     field_conf = round(sum(1 for f in fields if f) / len(fields), 2)

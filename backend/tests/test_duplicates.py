@@ -156,16 +156,16 @@ UPI ID: pacific@okaxis
     assert any(c["name"] == "bank" and c["status"] == "failed" for c in v_bank["checks"])
     assert any(c["name"] == "upi" and c["status"] == "failed" for c in v_bank["checks"])
 
-    # Correct to over-budget amount -> re-verify MUST BLOCK
+    # Correct to over-budget amount -> mismatch takes priority (HOLD), AND budget check MUST fail
     client.put(f"/invoices/{up['id']}/fields", headers=hdr, json={
         "total_amount": 25000.0, "subtotal": 25000.0,
         "bank_account": "123456789012", "bank_ifsc": "SBIN0123456", "upi_id": "pacific@okaxis",
     })
     v_bud = client.post(f"/invoices/{up['id']}/verify", headers=hdr).json()
-    assert v_bud["decision"] == "BLOCKED"
+    assert v_bud["decision"] == "HOLD"
     assert any(c["name"] == "budget" and c["status"] == "failed" for c in v_bud["checks"])
 
-    # Correct to duplicate invoice number -> re-verify MUST BLOCK
+    # Correct to duplicate invoice number -> re-verify MUST BLOCK (duplicate beats budget/mismatch)
     client.put(f"/invoices/{up['id']}/fields", headers=hdr, json={
         "invoice_number": "INV-ORIG-1", "total_amount": 5000.0, "subtotal": 5000.0,
     })

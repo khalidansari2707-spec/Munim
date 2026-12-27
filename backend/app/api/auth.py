@@ -92,7 +92,8 @@ def get_business(user: User = Depends(get_current_user), db: Session = Depends(g
     if not biz:
         raise HTTPException(404, "Business not found")
     return BusinessOut(**{f: getattr(biz, f) for f in
-                           ("id", "name", "gstin", "address", "currency", "default_language")})
+                           ("id", "name", "gstin", "address", "currency", "default_language",
+                            "auto_pay_enabled", "auto_pay_limit")})
 
 
 @router.put("/business", response_model=BusinessOut)
@@ -111,4 +112,5 @@ def update_business(
     db.commit()
     db.refresh(biz)
     return BusinessOut(**{f: getattr(biz, f) for f in
-                           ("id", "name", "gstin", "address", "currency", "default_language")})
+                           ("id", "name", "gstin", "address", "currency", "default_language",
+                            "auto_pay_enabled", "auto_pay_limit")})

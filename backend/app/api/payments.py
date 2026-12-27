@@ -207,3 +207,62 @@ def simulate(pid: str, user: User = Depends(get_current_user), db: Session = Dep
     db.commit()
     return {"transaction": {"id": txn.id, "sandbox_txn_id": txn_id, "status": txn.status, "amount": txn.amount},
             "payment": _out(db, p), "sandbox": True}
+
+
+def maybe_auto_pay_sandbox(db: Session, biz, inv: Invoice, ver_result: dict) -> dict | None:
+    """Owner-controlled TEST MODE auto-pay for 100% clean, low-risk invoices within per-payment limit.
+
+    Never fires if ANY check failed or warned, if confidence < 0.8, if budget is unconfigured
+    or exceeded, if prompt injection flag is set, or if invoice exceeds biz.auto_pay_limit.
+    """
+    if not biz or not getattr(biz, "auto_pay_enabled", False):
+        return None
+    limit = float(getattr(biz, "auto_pay_limit", 0.0) or 0.0)
+    if limit <= 0 or inv.total_amount <= 0 or inv.total_amount > limit:
+        return None
+    if ver_result.get("decision") != "PENDING_OWNER_APPROVAL" or ver_result.get("risk_level") != "LOW":
+        return None
+    checks = ver_result.get("checks") or []
+    if not checks or not all(c.get("status") == "passed" for c in checks):
+        return None
+    if inv.extraction_confidence < 0.8:
+        return None
+    raw = inv.raw_extracted_json or {}
+    if raw.get("injection_flag") or raw.get("total_from_fallback"):
+        return None
+    # Require explicit passing supplier, bank/upi, duplicate, po_match, AND budget checks
+    names = {c.get("name") for c in checks}
+    if not {"supplier", "duplicate", "po_match", "budget"}.issubset(names):
+        return None
+    # Idempotency across ALL payments for this invoice (never double-pay!)
+    existing_txn = db.scalar(
+        select(Transaction).join(Payment, Transaction.payment_id == Payment.id)
+        .where(Payment.invoice_id == inv.id)
+    )
+    if existing_txn:
+        return {"id": existing_txn.id, "sandbox_txn_id": existing_txn.sandbox_txn_id,
+                "status": existing_txn.status, "amount": existing_txn.amount, "idempotent_replay": True}
+    p = db.scalar(select(Payment).where(Payment.invoice_id == inv.id).order_by(Payment.created_at.desc()))
+    if not p:
+        p = Payment(id=new_uuid(), business_id=biz.id, invoice_id=inv.id,
+                    amount=inv.total_amount, status="pending_approval")
+        db.add(p); db.flush()
+    now = utcnow()
+    p.status = "simulated_success"
+    p.decided_by = biz.owner_id
+    p.decided_at = now
+    p.decision_note = f"Auto-paid in TEST MODE (clean low-risk invoice <= ₹{limit:,.2f} limit)"
+    inv.status = "paid_mock"
+    db.add(Approval(id=new_uuid(), payment_id=p.id, action="auto_approve",
+                    actor_id=biz.owner_id or "system",
+                    reason=p.decision_note, risk_snapshot=_bank_snapshot(db, inv)))
+    txn_id = "SBX-AUTO-" + uuid.uuid4().hex[:12].upper()
+    sig_src = f"{txn_id}|{p.id}|{p.amount}|sandbox-auto"
+    signature = hmac.new(settings.jwt_secret.encode(), sig_src.encode(), hashlib.sha256).hexdigest()
+    txn = Transaction(id=new_uuid(), payment_id=p.id, sandbox_txn_id=txn_id,
+                      status="simulated_success", amount=p.amount, simulated_at=now, signature=signature)
+    db.add(txn); db.flush()
+    audit_engine.log(db, biz.id, "auto-pay-rule", "payment.auto_simulated",
+                     f"SANDBOX auto-payment executed for clean invoice '{inv.invoice_number}': ₹{p.amount:,.2f} ({txn_id}). TEST MODE only; no real money moved.",
+                     "payment", p.id, {"sandbox_txn_id": txn_id, "auto_pay_limit": limit})
+    return {"id": txn.id, "sandbox_txn_id": txn_id, "status": txn.status, "amount": txn.amount}

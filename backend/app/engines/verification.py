@@ -342,7 +342,8 @@ def verify_invoice(db: Session, invoice: Invoice) -> dict:
                                    "No purchase order number found on this invoice. Held for owner verification."))
         decisions.append("HOLD")
 
-    # 6. Budget check (hard)
+    # 6. Budget check (recorded for visibility, ONLY overrides decision for otherwise payable invoices!)
+    budget_decision = None
     bs = budget_status(db, invoice.business_id)
     if bs["configured"]:
         remaining = bs["remaining"]
@@ -353,7 +354,7 @@ def verify_invoice(db: Session, invoice: Invoice) -> dict:
             results.append(CheckResult("budget", "failed", "critical" if hard_block else "high", msg,
                                        {"used": bs["used"], "limit": bs["limit"], "remaining": remaining,
                                         "invoice_total": invoice.total_amount, "allow_override": bs["allow_override"]}))
-            decisions.append("BLOCKED" if hard_block else "REVIEW")
+            budget_decision = "BLOCKED" if hard_block else "REVIEW"
         else:
             results.append(CheckResult("budget", "passed", "low",
                                        f"Within weekly budget: ₹{remaining:,.2f} remaining of ₹{bs['limit']:,.2f}.",
@@ -369,13 +370,19 @@ def verify_invoice(db: Session, invoice: Invoice) -> dict:
                                    "GSTIN on the invoice does not match the supplier's registered GSTIN.",
                                    {"invoice_gstin": invoice.supplier_gstin_raw, "registered_gstin": supplier.gstin}))
 
-    # Aggregation (SYNAPSETRIAGE: deterministic)
+    # Aggregation (SYNAPSETRIAGE: deterministic priority!)
+    # Fraud, mismatch, and duplicate results ALWAYS take priority over weekly budget.
+    # Weekly budget stops only otherwise-payable invoices.
     if "BLOCKED" in decisions:
         decision, risk = "BLOCKED", "CRITICAL"
     elif "HOLD" in decisions:
         decision, risk = "HOLD", "HIGH"
-    elif "REVIEW" in decisions or any(r.status == "failed" for r in results):
-        decision, risk = "REVIEW", "HIGH" if any(r.severity == "high" for r in results) else "MEDIUM"
+    elif "REVIEW" in decisions or any(r.status == "failed" and r.name != "budget" for r in results):
+        decision, risk = "REVIEW", "HIGH" if any(r.severity == "high" and r.name != "budget" for r in results) else "MEDIUM"
+    elif budget_decision == "BLOCKED":
+        decision, risk = "BLOCKED", "CRITICAL"
+    elif budget_decision == "REVIEW":
+        decision, risk = "REVIEW", "HIGH"
     elif any(r.status == "warning" for r in results):
         decision, risk = "PENDING_OWNER_APPROVAL", "MEDIUM"
     else:

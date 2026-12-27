@@ -1,4 +1,4 @@
-from sqlalchemy import ForeignKey, String
+from sqlalchemy import Boolean, Float, ForeignKey, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.database.session import Base, TimestampMixin
@@ -12,6 +12,8 @@ class Business(TimestampMixin, Base):
     address: Mapped[str | None] = mapped_column(String(500), nullable=True)
     currency: Mapped[str] = mapped_column(String(3), default="INR")
     default_language: Mapped[str] = mapped_column(String(5), default="en")
+    auto_pay_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    auto_pay_limit: Mapped[float] = mapped_column(Float, default=0.0)
 
 
 class User(TimestampMixin, Base):

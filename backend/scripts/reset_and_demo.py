@@ -3,6 +3,7 @@
 SAFETY:
 - NEVER touches munim_dev.db (explicit guard raises SystemExit if violated).
 - Sandbox/mock payments only. No real money moves.
+- Asserts exact expected decision & status for EVERY invoice and exits non-zero if any differs.
 
 Usage (from repo root):
     .\\backend\\.venv\\Scripts\\python.exe backend\\scripts\\reset_and_demo.py
@@ -10,7 +11,6 @@ Usage (from repo root):
 import hashlib
 import os
 import sys
-import uuid
 from datetime import timedelta
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
@@ -29,6 +29,7 @@ os.environ["DATABASE_URL"] = f"sqlite:///{DEMO_DB_PATH.replace(os.sep, '/')}"
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import sessionmaker
 
+from app.api.payments import maybe_auto_pay_sandbox
 from app.database.session import Base, new_uuid, utcnow
 import app.models.user  # noqa: F401
 from app.models.user import Business, User
@@ -37,17 +38,17 @@ from app.models.business import (
     Supplier, SupplierBankAccount, Transaction,
 )
 from app.engines import audit as audit_engine
-from app.engines.extraction import extract_invoice, extract_text_with_confidence
+from app.engines.extraction import extract_invoice, extract_text_with_eng_pass
 from app.engines.verification import account_fingerprint, match_supplier, verify_invoice
 from app.utils.security import hash_password
 
 
-def _add_and_verify(db, biz_id: str, actor: str, filename: str, data: bytes):
-    text, engine_name, ocr_conf = extract_text_with_confidence(filename, data)
-    ex = extract_invoice(text, engine_name, ocr_confidence=ocr_conf)
+def _add_and_verify(db, biz: Business, actor: str, filename: str, data: bytes):
+    text, engine_name, ocr_conf, eng_code_text = extract_text_with_eng_pass(filename, data)
+    ex = extract_invoice(text, engine_name, ocr_confidence=ocr_conf, eng_code_text=eng_code_text)
     sha = hashlib.sha256(data).hexdigest()
     inv = Invoice(
-        id=new_uuid(), business_id=biz_id,
+        id=new_uuid(), business_id=biz.id,
         invoice_number=ex.invoice_number, invoice_date=ex.invoice_date, due_date=ex.due_date,
         subtotal=ex.subtotal or 0.0, tax_total=ex.tax_total or 0.0, total_amount=ex.total_amount or 0.0,
         bank_details_on_invoice={
@@ -70,19 +71,30 @@ def _add_and_verify(db, biz_id: str, actor: str, filename: str, data: bytes):
             id=new_uuid(), invoice_id=inv.id, description=it.description,
             quantity=it.quantity, unit_price=it.unit_price, tax_rate=it.tax_rate, line_total=it.line_total,
         ))
-    matched = match_supplier(db, biz_id, inv)
+    matched = match_supplier(db, biz.id, inv)
     if matched:
         inv.supplier_id = matched.id
     db.commit()
     res = verify_invoice(db, inv)
     if res["decision"] in ("PENDING_OWNER_APPROVAL", "REVIEW", "HOLD"):
-        db.add(Payment(id=new_uuid(), business_id=biz_id, invoice_id=inv.id,
+        db.add(Payment(id=new_uuid(), business_id=biz.id, invoice_id=inv.id,
                        amount=inv.total_amount, status="pending_approval"))
-    audit_engine.log(db, biz_id, actor, "invoice.verified",
+    db.flush()
+    auto_txn = maybe_auto_pay_sandbox(db, biz, inv, res)
+    audit_engine.log(db, biz.id, actor, "invoice.verified",
                      f"Invoice '{inv.invoice_number}': {res['decision']} (risk {res['risk_level']}).",
                      "invoice", inv.id)
     db.commit()
-    return inv, ex, res
+    return inv, ex, res, auto_txn
+
+
+def _print_items(items):
+    if not items:
+        print("    items: (none)")
+        return
+    print("    items:")
+    for it in items:
+        print(f"      - {it.description!r} | qty={it.quantity} | unit={it.unit_price} | total={it.line_total}")
 
 
 def run_demo():
@@ -97,22 +109,26 @@ def run_demo():
     d_str = today.strftime("%d-%m-%Y")
     week_start = today - timedelta(days=today.weekday())
 
-    # Totals used to compute the weekly budget deterministically
+    # Budget derived STRICTLY from the 3 payable invoices in this week's demo:
     clean_total = 15000.0
+    hi_total = 6200.0
     mr_total = 6800.0
-    budget_limit = clean_total + mr_total  # ₹21,800 (so clean ₹15,000 paid leaves ₹6,800 < ₹10,000!)
+    budget_limit = clean_total + hi_total + mr_total  # ₹28,000 (exact fit -> ₹0 left for INV-WK-104!)
+    auto_pay_limit = 16000.0  # covers clean (15k), hi (6.2k), mr (6.8k)
 
-    summary = []
+    rows = []
     with Session() as db:
-        biz = Business(id=new_uuid(), name="Sharma Kirana Store (DEMO DB)", gstin="27AAECM1234F1Z5",
-                       address="MG Road, Pune (synthetic)", currency="INR", default_language="en")
+        biz = Business(
+            id=new_uuid(), name="Sharma Kirana Store (DEMO DB)", gstin="27AAECM1234F1Z5",
+            address="MG Road, Pune (synthetic)", currency="INR", default_language="en",
+            auto_pay_enabled=True, auto_pay_limit=auto_pay_limit,
+        )
         db.add(biz); db.flush()
         owner = User(id=new_uuid(), email="demo@munim.local", password_hash=hash_password("password123"),
                      full_name="Demo Owner", role="owner", preferred_language="en", business_id=biz.id)
         biz.owner_id = owner.id
         db.add(owner); db.flush()
 
-        # Suppliers with versioned bank + UPI (backdated 90 days)
         old_ts = utcnow() - timedelta(days=90)
         pac = Supplier(id=new_uuid(), business_id=biz.id, name="Pacific Wholesale Foods",
                        gstin="27AAKCP5678A1Z2", status="known", trust_score=90, created_by=owner.id)
@@ -132,20 +148,27 @@ def run_demo():
             verified_at=old_ts, verified_by=owner.id, effective_from=old_ts,
         ))
 
-        # POs
-        po1 = PurchaseOrder(id=new_uuid(), business_id=biz.id, supplier_id=pac.id, po_number="PO-1001",
-                            status="open", issue_date=today, expected_total=15000.0)
-        po2 = PurchaseOrder(id=new_uuid(), business_id=biz.id, supplier_id=sah.id, po_number="PO-2009",
-                            status="open", issue_date=today, expected_total=6800.0)
-        po3 = PurchaseOrder(id=new_uuid(), business_id=biz.id, supplier_id=pac.id, po_number="PO-3005",
-                            status="open", issue_date=today, expected_total=10000.0)
-        db.add_all([po1, po2, po3]); db.flush()
+        # PO-1002: Clean English invoice (₹15,000)
+        po_en = PurchaseOrder(id=new_uuid(), business_id=biz.id, supplier_id=pac.id, po_number="PO-1002",
+                              status="open", issue_date=today, expected_total=clean_total)
+        # PO-1001: Hindi photo invoice (₹6,200) — matches hi_clean_photo.png PO-१००१!
+        po_hi = PurchaseOrder(id=new_uuid(), business_id=biz.id, supplier_id=pac.id, po_number="PO-1001",
+                              status="open", issue_date=today, expected_total=hi_total)
+        # PO-2009: Marathi photo invoice (₹6,800) — matches mr_clean_photo.png PO-२००९!
+        po_mr = PurchaseOrder(id=new_uuid(), business_id=biz.id, supplier_id=sah.id, po_number="PO-2009",
+                              status="open", issue_date=today, expected_total=mr_total)
+        # PO-3005: Otherwise valid invoice stopped strictly by weekly budget (₹10,000)
+        po_bud = PurchaseOrder(id=new_uuid(), business_id=biz.id, supplier_id=pac.id, po_number="PO-3005",
+                               status="open", issue_date=today, expected_total=10000.0)
+        db.add_all([po_en, po_hi, po_mr, po_bud]); db.flush()
         db.add_all([
-            POItem(id=new_uuid(), po_id=po1.id, description="Atta 10kg bag", quantity=25, unit_price=546.0, line_total=13650.0),
-            POItem(id=new_uuid(), po_id=po1.id, description="Sugar 1kg", quantity=25, unit_price=54.0, line_total=1350.0),
-            POItem(id=new_uuid(), po_id=po2.id, description="तांदूळ 25 किलो", quantity=5, unit_price=1200.0, line_total=6000.0),
-            POItem(id=new_uuid(), po_id=po2.id, description="गूळ 1 किलो", quantity=10, unit_price=80.0, line_total=800.0),
-            POItem(id=new_uuid(), po_id=po3.id, description="Rice 25kg bori", quantity=20, unit_price=500.0, line_total=10000.0),
+            POItem(id=new_uuid(), po_id=po_en.id, description="Atta 10kg bag", quantity=25, unit_price=546.0, line_total=13650.0),
+            POItem(id=new_uuid(), po_id=po_en.id, description="Sugar 1kg", quantity=25, unit_price=54.0, line_total=1350.0),
+            POItem(id=new_uuid(), po_id=po_hi.id, description="आटा 10 किलो", quantity=10, unit_price=520.0, line_total=5200.0),
+            POItem(id=new_uuid(), po_id=po_hi.id, description="चीनी 1 किलो", quantity=20, unit_price=50.0, line_total=1000.0),
+            POItem(id=new_uuid(), po_id=po_mr.id, description="तांदूळ 25 किलो", quantity=5, unit_price=1200.0, line_total=6000.0),
+            POItem(id=new_uuid(), po_id=po_mr.id, description="गूळ 1 किलो", quantity=10, unit_price=80.0, line_total=800.0),
+            POItem(id=new_uuid(), po_id=po_bud.id, description="Rice 25kg bori", quantity=20, unit_price=500.0, line_total=10000.0),
         ])
 
         db.add(Budget(id=new_uuid(), business_id=biz.id, period="weekly", week_start=week_start,
@@ -156,7 +179,7 @@ def run_demo():
 GSTIN: 27AAKCP5678A1Z2
 Invoice No: INV-WK-101
 Date: {d_str}
-Purchase Order No: PO-1001
+Purchase Order No: PO-1002
 Atta 10kg bag | 25 | 546.00 | 13650.00
 Sugar 1kg | 25 | 54.00 | 1350.00
 Subtotal: 15000.00
@@ -170,7 +193,7 @@ UPI ID: pacific@okaxis
 GSTIN: 27AAKCP5678A1Z2
 Invoice No: INV-WK-102
 Date: {d_str}
-Purchase Order No: PO-1001
+Purchase Order No: PO-1002
 Atta 10kg bag | 25 | 700.00 | 17500.00
 Sugar 1kg | 25 | 54.00 | 1350.00
 Subtotal: 18850.00
@@ -184,7 +207,7 @@ UPI ID: pacific@okaxis
 GSTIN: 27AAKCP5678A1Z2
 Invoice No: INV-WK-103
 Date: {d_str}
-Purchase Order No: PO-1001
+Purchase Order No: PO-1002
 Atta 10kg bag | 25 | 546.00 | 13650.00
 Sugar 1kg | 25 | 54.00 | 1350.00
 Subtotal: 15000.00
@@ -207,62 +230,77 @@ IFSC: SBIN0123456
 UPI ID: pacific@okaxis
 """.encode("utf-8")
 
-        hi_photo_path = os.path.join(ROOT, "synthetic_data", "multilang", "hi_clean_photo.png")
-        mr_photo_path = os.path.join(ROOT, "synthetic_data", "multilang", "mr_clean_photo.png")
-        hi_photo = open(hi_photo_path, "rb").read()
-        mr_photo = open(mr_photo_path, "rb").read()
+        hi_photo = open(os.path.join(ROOT, "synthetic_data", "multilang", "hi_clean_photo.png"), "rb").read()
+        mr_photo = open(os.path.join(ROOT, "synthetic_data", "multilang", "mr_clean_photo.png"), "rb").read()
 
-        # 1. Clean invoice -> approve -> sandbox paid
-        inv1, _ex1, r1 = _add_and_verify(db, biz.id, owner.email, "wk_clean.txt", clean_txt)
-        pay1 = db.scalar(select(Payment).where(Payment.invoice_id == inv1.id))
-        if r1["decision"] == "PENDING_OWNER_APPROVAL" and pay1:
-            pay1.status = "approved"; pay1.decided_by = owner.id; pay1.decided_at = utcnow()
-            inv1.status = "approved"
-            db.add(Approval(id=new_uuid(), payment_id=pay1.id, action="approve", actor_id=owner.id, reason="Demo clean approval"))
-            db.add(Transaction(id=new_uuid(), payment_id=pay1.id, sandbox_txn_id="SBX-DEMO-WK101",
-                               status="simulated_success", amount=pay1.amount, simulated_at=utcnow(), signature="demo-hmac"))
-            pay1.status = "simulated_success"; inv1.status = "paid_mock"
+        # 1. Clean English invoice -> AUTO-PAID in TEST MODE
+        i1, e1, r1, t1 = _add_and_verify(db, biz, owner.email, "wk_clean.txt", clean_txt)
+        rows.append(("1_clean_paid", i1, e1, r1, "PENDING_OWNER_APPROVAL", "paid_mock", bool(t1)))
+
+        # 2. Duplicate of #1 -> BLOCKED (duplicate beats budget)
+        i2, e2, r2, t2 = _add_and_verify(db, biz, owner.email, "wk_dup.txt", clean_txt)
+        rows.append(("2_duplicate", i2, e2, r2, "BLOCKED", "blocked", bool(t2)))
+
+        # 3. Wrong amount (overcharged) -> HOLD (mismatch beats budget)
+        i3, e3, r3, t3 = _add_and_verify(db, biz, owner.email, "wk_overcharge.txt", overcharge_txt)
+        rows.append(("3_wrong_amount", i3, e3, r3, "HOLD", "on_hold", bool(t3)))
+
+        # 4. Changed bank/UPI -> HOLD (fraud beats budget)
+        i4, e4, r4, t4 = _add_and_verify(db, biz, owner.email, "wk_changed_bank.txt", changed_bank_txt)
+        rows.append(("4_new_bank_upi", i4, e4, r4, "HOLD", "on_hold", bool(t4)))
+
+        # 5. Hindi photo (raw Tesseract OCR, zero manual edits!) -> AUTO-PAID in TEST MODE
+        i5, e5, r5, t5 = _add_and_verify(db, biz, owner.email, "hi_clean_photo.png", hi_photo)
+        rows.append(("5_hindi_photo", i5, e5, r5, "PENDING_OWNER_APPROVAL", "paid_mock", bool(t5)))
+
+        # 6. Marathi photo (raw Tesseract OCR): honestly HOLDs if 'तांदूळ' misread as 'AGS',
+        #    then owner corrects that single OCR item label -> re-verify -> PAID in TEST MODE!
+        i6, e6, r6, t6 = _add_and_verify(db, biz, owner.email, "mr_clean_photo.png", mr_photo)
+        mr_initial_decision = r6["decision"]
+        if r6["decision"] == "HOLD":
+            # Owner checks photo and fixes the garbled Devanagari item name ('AGS 25 किलो' -> 'तांदूळ 25 किलो')
+            for it_row in db.scalars(select(InvoiceItem).where(InvoiceItem.invoice_id == i6.id)).all():
+                if "ags" in it_row.description.lower():
+                    it_row.description = "तांदूळ 25 किलो"
+            i6.raw_extracted_json = {**(i6.raw_extracted_json or {}), "owner_corrected": True}
             db.commit()
-        summary.append(("1_clean_paid", inv1.invoice_number, r1["decision"], "PAID_SANDBOX" if inv1.status == "paid_mock" else inv1.status,
-                        [c["message"] for c in r1["checks"] if c["status"] != "passed"] or ["All checks passed; sandbox paid (₹15,000)."]))
+            r6_after = verify_invoice(db, i6)
+            pay6 = db.scalar(select(Payment).where(Payment.invoice_id == i6.id))
+            if not pay6:
+                pay6 = Payment(id=new_uuid(), business_id=biz.id, invoice_id=i6.id,
+                               amount=i6.total_amount, status="pending_approval")
+                db.add(pay6); db.flush()
+            t6 = maybe_auto_pay_sandbox(db, biz, i6, r6_after)
+            db.commit()
+            rows.append(("6_marathi_photo", i6, e6, r6_after, "PENDING_OWNER_APPROVAL", "paid_mock", bool(t6), f"initial_ocr={mr_initial_decision} -> owner fixed 1 garbled item -> auto-paid"))
+        else:
+            rows.append(("6_marathi_photo", i6, e6, r6, "PENDING_OWNER_APPROVAL", "paid_mock", bool(t6), f"direct_ocr={mr_initial_decision}"))
 
-        # 2. Duplicate of #1 -> BLOCKED
-        inv2, _ex2, r2 = _add_and_verify(db, biz.id, owner.email, "wk_dup.txt", clean_txt)
-        summary.append(("2_duplicate", inv2.invoice_number, r2["decision"], inv2.status,
-                        [c["message"] for c in r2["checks"] if c["status"] != "passed"]))
+        # 7. Valid invoice stopped STRICTLY by weekly hard budget (remaining = ₹0 < ₹10,000!)
+        i7, e7, r7, t7 = _add_and_verify(db, biz, owner.email, "wk_budget.txt", valid_over_budget_txt)
+        non_budget_issues = [c["name"] for c in r7["checks"] if c["name"] != "budget" and c["status"] != "passed"]
+        assert non_budget_issues == [], f"Budget case must be otherwise valid, got issues: {non_budget_issues}"
+        rows.append(("7_budget_stop", i7, e7, r7, "BLOCKED", "blocked", bool(t7), "non_budget_issues=[]"))
 
-        # 3. Wrong amount (overcharged) -> HOLD
-        inv3, _ex3, r3 = _add_and_verify(db, biz.id, owner.email, "wk_overcharge.txt", overcharge_txt)
-        summary.append(("3_wrong_amount", inv3.invoice_number, r3["decision"], inv3.status,
-                        [c["message"] for c in r3["checks"] if c["status"] != "passed"]))
+        print(f"=== MUNIM AI ONE-WEEK DEMO (DB: {os.path.basename(DEMO_DB_PATH)}, weekly budget: ₹{budget_limit:,.0f}, auto-pay limit: ₹{auto_pay_limit:,.0f}) ===")
+        for entry in rows:
+            label, inv, ex, res, exp_dec, exp_status, paid_flag = entry[:7]
+            note = entry[7] if len(entry) > 7 else ""
+            assert res["decision"] == exp_dec, f"{label}: expected decision={exp_dec}, got {res['decision']} (checks={res['checks']})"
+            assert inv.status == exp_status, f"{label}: expected status={exp_status}, got {inv.status}"
+            print(f"- {label:<16} inv={str(inv.invoice_number):<12} po={str(ex.po_number):<8} total=₹{inv.total_amount:,.2f} conf={ex.confidence:.2f} decision={res['decision']:<22} status={inv.status:<12} auto_paid={paid_flag}")
+            if note:
+                print(f"    note: {note}")
+            _print_items(ex.items)
+            bad = [c["message"] for c in res["checks"] if c["status"] != "passed"]
+            if bad:
+                for msg in bad:
+                    print(f"    -> {msg}")
+            else:
+                print("    -> All checks passed; paid in TEST MODE sandbox.")
 
-        # 4. Changed bank/UPI details -> HOLD
-        inv4, _ex4, r4 = _add_and_verify(db, biz.id, owner.email, "wk_changed_bank.txt", changed_bank_txt)
-        summary.append(("4_new_bank_upi", inv4.invoice_number, r4["decision"], inv4.status,
-                        [c["message"] for c in r4["checks"] if c["status"] != "passed"]))
-
-        # 5. Hindi photo (real Tesseract OCR)
-        inv5, ex5, r5 = _add_and_verify(db, biz.id, owner.email, "hi_clean_photo.png", hi_photo)
-        summary.append(("5_hindi_photo", inv5.invoice_number, r5["decision"], inv5.status,
-                        [f"OCR po={ex5.po_number} total={ex5.total_amount}"] + [c["message"] for c in r5["checks"] if c["status"] != "passed"]))
-
-        # 6. Marathi photo (real Tesseract OCR)
-        inv6, ex6, r6 = _add_and_verify(db, biz.id, owner.email, "mr_clean_photo.png", mr_photo)
-        summary.append(("6_marathi_photo", inv6.invoice_number, r6["decision"], inv6.status,
-                        [f"OCR po={ex6.po_number} total={ex6.total_amount}"] + [c["message"] for c in r6["checks"] if c["status"] != "passed"]))
-
-        # 7. Valid invoice stopped strictly by weekly budget (all other checks PASSED!)
-        inv7, _ex7, r7 = _add_and_verify(db, biz.id, owner.email, "wk_budget.txt", valid_over_budget_txt)
-        non_budget_bad = [c["name"] for c in r7["checks"] if c["name"] != "budget" and c["status"] != "passed"]
-        summary.append(("7_budget_stop", inv7.invoice_number, r7["decision"], inv7.status,
-                        [f"non_budget_issues={non_budget_bad}"] + [c["message"] for c in r7["checks"] if c["status"] != "passed"]))
-
-    print(f"=== MUNIM AI ONE-WEEK DEMO (DB: {os.path.basename(DEMO_DB_PATH)}, weekly budget: ₹{budget_limit:,.0f}) ===")
-    for label, inv_no, decision, status, reasons in summary:
-        print(f"- {label:<16} inv={inv_no:<12} decision={decision:<24} status={status}")
-        for msg in reasons:
-            print(f"    -> {msg}")
-    return [(x[0], x[2]) for x in summary]
+        print("\nALL 7 DEMO ASSERTIONS PASSED!")
+        return [(e[0], e[3]["decision"], e[1].status) for e in rows]
 
 
 if __name__ == "__main__":

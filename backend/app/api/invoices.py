@@ -13,7 +13,7 @@ from app.api.deps import get_current_user
 from app.config import get_settings
 from app.database.session import get_db, new_uuid
 from app.engines import audit as audit_engine
-from app.engines.extraction import extract_invoice, extract_text_with_confidence
+from app.engines.extraction import extract_invoice, extract_text_with_eng_pass
 from app.engines.verification import account_fingerprint, match_supplier, verify_invoice
 from app.models.business import Invoice, InvoiceItem, Payment, PurchaseOrder, Supplier, VerificationResult
 from app.models.user import User
@@ -82,8 +82,8 @@ async def upload_invoice(
         f.write(data)
 
     sha = hashlib.sha256(data).hexdigest()
-    text, engine, ocr_conf = extract_text_with_confidence(file.filename or stored, data)
-    ex = extract_invoice(text, engine, ocr_confidence=ocr_conf)
+    text, engine, ocr_conf, eng_code_text = extract_text_with_eng_pass(file.filename or stored, data)
+    ex = extract_invoice(text, engine, ocr_confidence=ocr_conf, eng_code_text=eng_code_text)
 
     inv = Invoice(
         id=new_uuid(), business_id=user.business_id, supplier_id=supplier_id,
@@ -177,10 +177,15 @@ def update_fields(iid: str, body: InvoiceFieldsUpdate, user: User = Depends(get_
 @router.post("/invoices/{iid}/verify")
 def verify(iid: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     inv = _own_invoice(db, iid, user.business_id)
+    if inv.status == "paid_mock":
+        return {"invoice": _invoice_out(db, inv), "decision": "PAID", "risk_level": "LOW",
+                "checks": [], "already_paid": True}
     result = verify_invoice(db, inv)
-    # Create a payment row when owner action is relevant (never for BLOCKED duplicates etc. is still tracked? create only actionable)
     if result["decision"] in ("PENDING_OWNER_APPROVAL", "REVIEW", "HOLD"):
-        existing = db.scalar(select(Payment).where(Payment.invoice_id == inv.id, Payment.status == "pending_approval"))
+        existing = db.scalar(select(Payment).where(
+            Payment.invoice_id == inv.id,
+            Payment.status.in_(["pending_approval", "approved", "simulated_success"]),
+        ))
         if not existing:
             db.add(Payment(id=new_uuid(), business_id=user.business_id, invoice_id=inv.id,
                            amount=inv.total_amount, status="pending_approval"))
@@ -188,8 +193,17 @@ def verify(iid: str, user: User = Depends(get_current_user), db: Session = Depen
     audit_engine.log(db, user.business_id, user.email, "invoice.verified",
                      f"Invoice '{inv.invoice_number}': {result['decision']} (risk {result['risk_level']}).",
                      "invoice", inv.id, {"decision": result["decision"], "risk": result["risk_level"]})
+    # Owner-configured auto-pay (TEST MODE only): fires ONLY for 100% clean invoices within per-payment limit
+    from app.api.payments import maybe_auto_pay_sandbox
+    from app.models.user import Business
+    biz = db.get(Business, user.business_id)
+    auto_txn = maybe_auto_pay_sandbox(db, biz, inv, result) if biz else None
     db.commit()
-    return {"invoice": _invoice_out(db, inv), **result}
+    out = {"invoice": _invoice_out(db, inv), **result}
+    if auto_txn:
+        out["auto_paid"] = True
+        out["transaction"] = auto_txn
+    return out
 
 
 @router.get("/invoices/{iid}/verification")

@@ -43,6 +43,8 @@ class BusinessOut(BaseModel):
     address: str | None = None
     currency: str
     default_language: str
+    auto_pay_enabled: bool = False
+    auto_pay_limit: float = 0.0
 
 
 class BusinessUpdate(BaseModel):
@@ -50,3 +52,5 @@ class BusinessUpdate(BaseModel):
     gstin: str | None = None
     address: str | None = None
     default_language: str | None = Field(default=None, pattern="^(en|hi|mr)$")
+    auto_pay_enabled: bool | None = None
+    auto_pay_limit: float | None = Field(default=None, ge=0.0)
