@@ -10,7 +10,7 @@ class Settings(BaseSettings):
     jwt_secret: str = "dev-only-change-me"
     jwt_access_minutes: int = 30
     jwt_refresh_days: int = 7
-    cors_origins: str = "http://localhost:5173"
+    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     create_tables: bool = True  # dev convenience; Alembic owns schema in prod
     environment: str = "dev"
 

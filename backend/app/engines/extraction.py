@@ -94,7 +94,7 @@ def extract_text(filename: str, data: bytes) -> tuple[str, str]:
     if lower.endswith(".pdf"):
         try:
             import fitz  # PyMuPDF
-            doc = fitz.open(stream=data, file_type="pdf")
+            doc = fitz.open(stream=data, filetype="pdf")
             text = "\n".join(page.get_text() for page in doc)
             if text.strip():
                 return text, "pymupdf_text_layer"
