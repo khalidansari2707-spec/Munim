@@ -5,11 +5,17 @@ from pydantic import BaseModel, Field
 
 class SupplierIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
+    contact_name: str | None = None
     gstin: str | None = None
     phone: str | None = None
     email: str | None = None
     status: str = Field(default="known", pattern="^(known|new|blocked)$")
     trust_score: float = 70.0
+    # Optional saved-once bank/UPI details on initial supplier creation
+    bank_name: str | None = None
+    account_number: str | None = None
+    ifsc: str | None = None
+    upi_id: str | None = None
 
 
 class BankAccountIn(BaseModel):
@@ -34,7 +40,7 @@ class POItemIn(BaseModel):
 
 class POIn(BaseModel):
     supplier_id: str
-    po_number: str
+    po_number: str | None = None  # optional internal ID; auto-generated when omitted
     issue_date: date | None = None
     status: str = "open"
     items: list[POItemIn] = []
@@ -82,6 +88,7 @@ class DecisionIn(BaseModel):
     action: str = Field(pattern="^(approve|reject|hold)$")
     reason: str | None = None
     override_budget: bool = False
+    confirmed_supplier_call: bool = False  # required when approving changed/unverified bank or UPI details
 
 
 class StaffIn(BaseModel):

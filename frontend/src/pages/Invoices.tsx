@@ -68,6 +68,7 @@ export function InvoiceDetail() {
   const budget = useQuery({ queryKey: ["budget"], queryFn: api.budgetStatus });
   const [reason, setReason] = useState("");
   const [override, setOverride] = useState(false);
+  const [confirmedCall, setConfirmedCall] = useState(false);
   const [msg, setMsg] = useState("");
   const [fields, setFields] = useState<any>(null);
   const [previewUrl, setPreviewUrl] = useState<string>("");
@@ -99,8 +100,9 @@ export function InvoiceDetail() {
         const r = await api.simulate(pay.id);
         setMsg(`${t("sandbox_paid")}: ${r.transaction.sandbox_txn_id} · ${inr(r.transaction.amount)}`);
       } else {
-        const r = await api.decide(pay.id, { action, reason, override_budget: override });
+        const r = await api.decide(pay.id, { action, reason, override_budget: override, confirmed_supplier_call: confirmedCall });
         setOverride(false);
+        setConfirmedCall(false);
         setMsg(`${t("payment_status")}: ${r.status}`);
       }
       invalidate();
@@ -160,9 +162,9 @@ export function InvoiceDetail() {
             {t("save_corrections")}
           </button>
           <dl className="mt-4 space-y-1 text-sm">
-            <div className="flex justify-between"><dt className="text-slate-500">{t("po")}</dt><dd className="font-medium">{d.po_number || "—"}</dd></div>
+            <div className="flex justify-between"><dt className="text-slate-500">Order match</dt><dd className="font-medium">{d.checks?.find((c: any) => c.name === "po_match")?.status === "passed" ? "✓ Matched" : "Pending / Review"}</dd></div>
             <div className="flex justify-between"><dt className="text-slate-500">{t("total")}</dt><dd className="font-bold">{inr(d.total_amount)}</dd></div>
-            <div className="flex justify-between"><dt className="text-slate-500">{t("bank_on_invoice")}</dt><dd>{d.has_bank_on_invoice ? "✓ " + (d.bank_details_on_invoice?.ifsc ?? "") : "—"}</dd></div>
+            <div className="flex justify-between"><dt className="text-slate-500">{t("bank_on_invoice")}</dt><dd>{d.has_bank_on_invoice ? "✓ " + (d.bank_details_on_invoice?.ifsc ?? d.bank_details_on_invoice?.upi_id ?? "") : "—"}</dd></div>
           </dl>
         </section>
 
@@ -185,9 +187,9 @@ export function InvoiceDetail() {
 
       {poCheck?.details?.diffs?.length > 0 && (
         <section className="card mt-4 overflow-x-auto">
-          <h2 className="font-bold">🔍 {t("po_vs_invoice")} — {poCheck.details.po_number}</h2>
+          <h2 className="font-bold">🔍 Expected vs Invoice Values</h2>
           <table className="mt-2 w-full text-left text-sm">
-            <thead><tr className="border-b text-slate-500"><th className="py-1">{t("item")}</th><th>{t("issue")}</th><th>PO</th><th>Invoice</th></tr></thead>
+            <thead><tr className="border-b text-slate-500"><th className="py-1">{t("item")}</th><th>{t("issue")}</th><th>Expected (Order)</th><th>Invoice</th></tr></thead>
             <tbody>
               {poCheck.details.diffs.map((x: any, i: number) => (
                 <tr key={i} className="border-b">
@@ -198,7 +200,7 @@ export function InvoiceDetail() {
               ))}
             </tbody>
           </table>
-          <p className="mt-1 text-sm text-slate-500">PO total {inr(poCheck.details.po_total)} · Invoice {inr(poCheck.details.invoice_total)}</p>
+          <p className="mt-1 text-sm text-slate-500">Expected order total {inr(poCheck.details.po_total)} · Invoice {inr(poCheck.details.invoice_total)}</p>
         </section>
       )}
 
@@ -228,6 +230,17 @@ export function InvoiceDetail() {
             />
             {t("override_budget")}
           </label>
+          {d.checks?.some((c: any) => (c.name === "bank" || c.name === "upi") && c.status === "failed") && (
+            <label className="mt-2 flex items-start gap-2 rounded-lg border border-red-300 bg-red-50 p-2.5 text-sm text-red-900">
+              <input
+                type="checkbox"
+                className="mt-1"
+                checked={confirmedCall}
+                onChange={(e) => setConfirmedCall(e.target.checked)}
+              />
+              <span>I called the supplier on their saved phone number and confirmed these new/unverified bank or UPI details.</span>
+            </label>
+          )}
           <div className="mt-3 flex flex-wrap gap-2">
             <button className="btn-primary" onClick={() => decide("approve")}>✅ {t("approve")}</button>
             <button className="rounded-xl bg-red-600 px-4 py-2 font-medium text-white" onClick={() => decide("reject")}>⛔ {t("reject")}</button>

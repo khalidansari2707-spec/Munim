@@ -202,6 +202,10 @@ def verify_invoice(db: Session, invoice: Invoice) -> dict:
             results.append(CheckResult("bank", "failed", "high",
                                        "This supplier has no verified bank account on record. Held until banking details are verified."))
             decisions.append("HOLD")
+        elif active.verified_at is None:
+            results.append(CheckResult("bank", "failed", "high",
+                                       f"Saved bank/UPI details for '{supplier.name}' have NOT been verified by the owner yet. Verify them on the Suppliers page before paying."))
+            decisions.append("HOLD")
         elif inv_fp and inv_fp != active.account_fingerprint:
             results.append(CheckResult("bank", "failed", "critical",
                                        "Bank details on this invoice do NOT match the supplier's registered account. Possible bank-change fraud — held for owner verification. Never auto-trust bank details printed on an invoice.",
@@ -290,7 +294,29 @@ def verify_invoice(db: Session, invoice: Invoice) -> dict:
     else:
         results.append(CheckResult("duplicate", "passed", "low", "No duplicate invoice found (file, number, amount/date and content checks)."))
 
-    # 5. PO match (NEVER guess/auto-correct to the nearest open PO)
+    # 5. Order match (invoices need NO PO number — compare with supplier's open orders!)
+    def _diff_against_order(po_obj: PurchaseOrder) -> list[dict]:
+        po_items = db.scalars(select(POItem).where(POItem.po_id == po_obj.id)).all()
+        po_by_desc = {i.description.lower().strip(): i for i in po_items}
+        d_list: list[dict] = []
+        for it in items:
+            p = po_by_desc.get(it.description.lower().strip())
+            if not p:
+                d_list.append({"item": it.description, "issue": "not_on_order", "invoice": it.line_total})
+                continue
+            if abs(it.quantity - p.quantity) > s.qty_tolerance:
+                d_list.append({"item": it.description, "issue": "quantity_mismatch", "po_qty": p.quantity, "invoice_qty": it.quantity})
+            tol = max(1.0, abs(p.unit_price) * s.price_tolerance_pct / 100)
+            if abs(it.unit_price - p.unit_price) > tol:
+                d_list.append({"item": it.description, "issue": "price_mismatch", "po_unit_price": p.unit_price, "invoice_unit_price": it.unit_price})
+        for p in po_items:
+            if p.description.lower().strip() not in {i.description.lower().strip() for i in items}:
+                d_list.append({"item": p.description, "issue": "missing_on_invoice", "po": p.line_total})
+        if po_obj.expected_total and abs(invoice.total_amount - po_obj.expected_total) > max(1.0, abs(po_obj.expected_total) * s.price_tolerance_pct / 100):
+            if not d_list:
+                d_list.append({"item": "Order total", "issue": "total_mismatch", "po": po_obj.expected_total, "invoice": invoice.total_amount})
+        return d_list
+
     po = None
     raw_po_num = ((invoice.raw_extracted_json or {}).get("po_number") or "").strip()
     if invoice.po_id:
@@ -302,44 +328,57 @@ def verify_invoice(db: Session, invoice: Invoice) -> dict:
             PurchaseOrder.business_id == invoice.business_id,
             PurchaseOrder.po_number == raw_po_num,
         ))
-    diffs = []
+    diffs: list[dict] = []
     if po:
         invoice.po_id = po.id
-        po_items = db.scalars(select(POItem).where(POItem.po_id == po.id)).all()
-        po_by_desc = {i.description.lower().strip(): i for i in po_items}
-        for it in items:
-            p = po_by_desc.get(it.description.lower().strip())
-            if not p:
-                diffs.append({"item": it.description, "issue": "not_on_po", "invoice": it.line_total})
-                continue
-            if abs(it.quantity - p.quantity) > s.qty_tolerance:
-                diffs.append({"item": it.description, "issue": "quantity_mismatch", "po_qty": p.quantity, "invoice_qty": it.quantity})
-            tol = max(1.0, abs(p.unit_price) * s.price_tolerance_pct / 100)
-            if abs(it.unit_price - p.unit_price) > tol:
-                diffs.append({"item": it.description, "issue": "price_mismatch", "po_unit_price": p.unit_price, "invoice_unit_price": it.unit_price})
-        for p in po_items:
-            if p.description.lower().strip() not in {i.description.lower().strip() for i in items}:
-                diffs.append({"item": p.description, "issue": "missing_on_invoice", "po": p.line_total})
+        diffs = _diff_against_order(po)
         if diffs:
             results.append(CheckResult("po_match", "failed", "high",
-                                       f"Invoice does not match PO {po.po_number}: {len(diffs)} difference(s). Held for owner verification.",
+                                       f"Invoice does not match the open order: {len(diffs)} difference(s). Review expected vs invoice values below.",
                                        {"po_number": po.po_number, "diffs": diffs, "po_total": po.expected_total, "invoice_total": invoice.total_amount}))
             decisions.append("HOLD")
-        elif po.expected_total and abs(invoice.total_amount - po.expected_total) > max(1.0, abs(po.expected_total) * s.price_tolerance_pct / 100):
-            results.append(CheckResult("po_match", "failed", "high",
-                                       f"Invoice total (₹{invoice.total_amount:,.2f}) does not match PO {po.po_number} total (₹{po.expected_total:,.2f}). Held for owner verification.",
-                                       {"po_number": po.po_number, "po_total": po.expected_total, "invoice_total": invoice.total_amount}))
-            decisions.append("HOLD")
         else:
-            results.append(CheckResult("po_match", "passed", "low", f"Invoice matches PO {po.po_number} line by line.", {"po_number": po.po_number}))
+            results.append(CheckResult("po_match", "passed", "low", "Invoice matches the open order line by line.", {"po_number": po.po_number}))
     elif raw_po_num:
         results.append(CheckResult("po_match", "failed", "high",
-                                   f"PO '{raw_po_num}' was NOT found in your purchase orders. Held for owner verification.",
+                                   f"Order reference '{raw_po_num}' was NOT found in your open orders. Held for owner review.",
                                    {"po_number": raw_po_num}))
         decisions.append("HOLD")
+    elif supplier:
+        open_orders = db.scalars(select(PurchaseOrder).where(
+            PurchaseOrder.business_id == invoice.business_id,
+            PurchaseOrder.supplier_id == supplier.id,
+            PurchaseOrder.status == "open",
+        )).all()
+        if not open_orders:
+            results.append(CheckResult("po_match", "warning", "high",
+                                       f"No open order found for '{supplier.name}'. Review and Approve or Reject."))
+            decisions.append("HOLD")
+        else:
+            scored = [(o, _diff_against_order(o)) for o in open_orders]
+            full_matches = [o for o, d_list in scored if not d_list]
+            if len(full_matches) == 1:
+                matched_po = full_matches[0]
+                invoice.po_id = matched_po.id
+                results.append(CheckResult("po_match", "passed", "low",
+                                           f"Invoice fully matches 1 open order for '{supplier.name}' (₹{matched_po.expected_total:,.2f}).",
+                                           {"po_number": matched_po.po_number}))
+            elif len(full_matches) > 1:
+                results.append(CheckResult("po_match", "warning", "high",
+                                           f"{len(full_matches)} open orders match this invoice for '{supplier.name}'. Please review and Approve or Reject.",
+                                           {"matching_order_count": len(full_matches)}))
+                decisions.append("HOLD")
+            else:
+                # 0 exact matches: show expected vs invoice values from the fewest-diff open order (never auto-match!)
+                best_po, best_diffs = min(scored, key=lambda pair: len(pair[1]))
+                diffs = best_diffs
+                results.append(CheckResult("po_match", "failed", "high",
+                                           f"Invoice does not match any open order for '{supplier.name}': {len(best_diffs)} difference(s) vs closest open order (₹{best_po.expected_total:,.2f}). Review expected vs invoice values below.",
+                                           {"diffs": best_diffs, "po_total": best_po.expected_total, "invoice_total": invoice.total_amount}))
+                decisions.append("HOLD")
     else:
         results.append(CheckResult("po_match", "warning", "high",
-                                   "No purchase order number found on this invoice. Held for owner verification."))
+                                   "No supplier or open order matched. Review and Approve or Reject."))
         decisions.append("HOLD")
 
     # 6. Budget check (recorded for visibility, ONLY overrides decision for otherwise payable invoices!)

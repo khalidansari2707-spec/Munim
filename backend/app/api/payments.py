@@ -103,6 +103,12 @@ def decide(pid: str, body: DecisionIn, user: User = Depends(get_current_user), d
     if body.action == "approve":
         if blocked or inv.status == "blocked":
             raise HTTPException(403, "Cannot approve a BLOCKED invoice (duplicate / blocked supplier / receipt-only proof).")
+        bank_or_upi_changed = any(c.check_name in ("bank", "upi") and c.status == "failed" for c in checks)
+        if bank_or_upi_changed and not body.confirmed_supplier_call:
+            raise HTTPException(
+                422,
+                "Changed or unverified bank/UPI details require confirming that you called the supplier on their saved phone number before approving.",
+            )
         owner_corrected = bool((inv.raw_extracted_json or {}).get("owner_corrected"))
         if any(c.check_name == "extraction" and c.status == "failed" for c in checks):
             raise HTTPException(403, "Cannot approve invoice with missing required fields. Correct the invoice fields and re-verify first.")
@@ -122,11 +128,12 @@ def decide(pid: str, body: DecisionIn, user: User = Depends(get_current_user), d
         p.status = "held"; inv.status = "on_hold"
     p.decided_by, p.decided_at, p.decision_note = user.id, utcnow(), body.reason
     db.add(Approval(id=new_uuid(), payment_id=p.id, action=body.action, actor_id=user.id,
-                    reason=body.reason, risk_snapshot=_bank_snapshot(db, inv)))
+                    reason=body.reason, risk_snapshot={**_bank_snapshot(db, inv), "confirmed_supplier_call": body.confirmed_supplier_call}))
     db.flush()
+    call_note = " (owner confirmed supplier call)" if body.confirmed_supplier_call else ""
     audit_engine.log(db, user.business_id, user.email, "payment.decided",
-                     f"Payment for invoice '{inv.invoice_number}' (₹{p.amount:,.2f}) {body.action}d by {user.full_name}."
-                     + (f" Reason: {body.reason}" if body.reason else ""), "payment", p.id, {"action": body.action})
+                     f"Payment for invoice '{inv.invoice_number}' (₹{p.amount:,.2f}) {body.action}d by {user.full_name}{call_note}."
+                     + (f" Reason: {body.reason}" if body.reason else ""), "payment", p.id, {"action": body.action, "confirmed_supplier_call": body.confirmed_supplier_call})
     db.commit()
     return _out(db, p)
 
@@ -200,6 +207,11 @@ def simulate(pid: str, user: User = Depends(get_current_user), db: Session = Dep
     db.add(txn)
     p.status = "simulated_success"
     inv.status = "paid_mock"
+    if inv.po_id:
+        from app.models.business import PurchaseOrder
+        po_obj = db.get(PurchaseOrder, inv.po_id)
+        if po_obj:
+            po_obj.status = "closed"
     db.flush()
     audit_engine.log(db, user.business_id, "sandbox-engine", "payment.simulated",
                      f"SANDBOX payment simulated for invoice '{inv.invoice_number}': ₹{p.amount:,.2f} ({txn_id}). No real money moved.",
@@ -253,6 +265,11 @@ def maybe_auto_pay_sandbox(db: Session, biz, inv: Invoice, ver_result: dict) -> 
     p.decided_at = now
     p.decision_note = f"Auto-paid in TEST MODE (clean low-risk invoice <= ₹{limit:,.2f} limit)"
     inv.status = "paid_mock"
+    if inv.po_id:
+        from app.models.business import PurchaseOrder
+        po_obj = db.get(PurchaseOrder, inv.po_id)
+        if po_obj:
+            po_obj.status = "closed"
     db.add(Approval(id=new_uuid(), payment_id=p.id, action="auto_approve",
                     actor_id=biz.owner_id or "system",
                     reason=p.decision_note, risk_snapshot=_bank_snapshot(db, inv)))

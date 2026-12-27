@@ -14,37 +14,56 @@ export function SuppliersPage() {
   const qc = useQueryClient();
   const { user } = useAuth();
   const list = useQuery({ queryKey: ["suppliers"], queryFn: api.suppliers });
-  const [f, setF] = useState({ name: "", gstin: "", phone: "" });
-  const [bank, setBank] = useState<Record<string, any>>({});
+  const emptyForm = { name: "", contact_name: "", email: "", phone: "", gstin: "", account_number: "", ifsc: "", upi_id: "" };
+  const [f, setF] = useState(emptyForm);
+  const [msg, setMsg] = useState("");
   const inv = () => qc.invalidateQueries({ queryKey: ["suppliers"] });
-  const createM = useMutation({ mutationFn: () => api.createSupplier(f), onSuccess: () => { inv(); setF({ name: "", gstin: "", phone: "" }); } });
+  const createM = useMutation({
+    mutationFn: () => api.createSupplier(f),
+    onSuccess: () => { inv(); setF(emptyForm); setMsg("Supplier saved. Verify bank/UPI details once below."); },
+    onError: (e: any) => setMsg("⛔ " + e.message),
+  });
 
   return (
     <main className="mx-auto max-w-6xl p-4">
       <h1 className="text-2xl font-bold">{t("suppliers")}</h1>
-      <form className="mt-4 grid gap-2 rounded-xl bg-white p-5 shadow sm:grid-cols-4" onSubmit={(e: FormEvent) => { e.preventDefault(); createM.mutate(); }}>
-        <label>{t("name")}<input className={inp} required value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></label>
+      <p className="mt-1 text-sm text-slate-500">Save supplier contact, bank account, and UPI details once. Owner verifies bank/UPI once.</p>
+      {msg && <p role="status" className="mt-2 rounded-xl bg-emerald-50 p-3 text-sm font-medium">{msg}</p>}
+      <form className="mt-4 grid gap-2 rounded-xl bg-white p-5 shadow sm:grid-cols-4" onSubmit={(e: FormEvent) => { e.preventDefault(); setMsg(""); createM.mutate(); }}>
+        <label>{t("name")} *<input className={inp} required value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></label>
+        <label>Contact person<input className={inp} value={f.contact_name} onChange={(e) => setF({ ...f, contact_name: e.target.value })} /></label>
+        <label>Email<input className={inp} type="email" value={f.email} onChange={(e) => setF({ ...f, email: e.target.value })} /></label>
+        <label>Mobile<input className={inp} value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} /></label>
         <label>GSTIN<input className={inp} value={f.gstin} onChange={(e) => setF({ ...f, gstin: e.target.value })} /></label>
-        <label>{t("phone")}<input className={inp} value={f.phone} onChange={(e) => setF({ ...f, phone: e.target.value })} /></label>
-        <button className={btn + " self-end"} disabled={createM.isPending}>{t("add_supplier")}</button>
+        <label>{t("account_number")}<input className={inp} value={f.account_number} onChange={(e) => setF({ ...f, account_number: e.target.value })} /></label>
+        <label>IFSC<input className={inp} value={f.ifsc} onChange={(e) => setF({ ...f, ifsc: e.target.value })} /></label>
+        <label>UPI ID<input className={inp} placeholder="shop@okaxis" value={f.upi_id} onChange={(e) => setF({ ...f, upi_id: e.target.value })} /></label>
+        <button className={btn + " sm:col-span-4"} disabled={createM.isPending}>{t("add_supplier")}</button>
       </form>
       <div className="mt-4 space-y-3">
         {list.data?.map((s: any) => (
           <div key={s.id} className="rounded-xl bg-white p-5 shadow">
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <strong>{s.name}</strong><span className="rounded bg-slate-100 px-2 py-0.5 text-sm">{s.status} · trust {Math.round(s.trust_score)}</span>
-              <span className="text-sm text-slate-500">{s.gstin || ""} {s.phone || ""}</span>
-            </div>
-            {user?.role === "owner" && (
-              <div className="mt-3 grid gap-2 sm:grid-cols-6">
-                <input className={inp} placeholder={t("bank_name")} aria-label={t("bank_name")} value={bank[s.id]?.bank_name ?? ""} onChange={(e) => setBank({ ...bank, [s.id]: { ...bank[s.id], bank_name: e.target.value } })} />
-                <input className={inp} placeholder={t("account_number")} aria-label={t("account_number")} value={bank[s.id]?.account_number ?? ""} onChange={(e) => setBank({ ...bank, [s.id]: { ...bank[s.id], account_number: e.target.value } })} />
-                <input className={inp} placeholder="IFSC" aria-label="IFSC" value={bank[s.id]?.ifsc ?? ""} onChange={(e) => setBank({ ...bank, [s.id]: { ...bank[s.id], ifsc: e.target.value } })} />
-                <input className={inp} placeholder="UPI ID (e.g. shop@okaxis)" aria-label="UPI ID" value={bank[s.id]?.upi_id ?? ""} onChange={(e) => setBank({ ...bank, [s.id]: { ...bank[s.id], upi_id: e.target.value } })} />
-                <button className="rounded bg-slate-800 px-3 py-1 text-white" onClick={async () => { await api.addBank(s.id, bank[s.id] ?? {}); inv(); }}>{t("add_bank")}</button>
-                <button className="rounded border px-3 py-1" onClick={async () => { await api.verifySupplier(s.id); inv(); }}>{t("verify_supplier")}</button>
+              <div>
+                <strong>{s.name}</strong>
+                {s.contact_name && <span className="ml-2 text-sm text-slate-600">({s.contact_name})</span>}
+                <span className={`ml-2 rounded px-2 py-0.5 text-xs font-semibold ${s.bank_verified ? "bg-emerald-100 text-emerald-900" : "bg-amber-100 text-amber-900"}`}>
+                  {s.bank_verified ? "✓ Bank/UPI verified" : "⏳ Unverified bank/UPI"}
+                </span>
               </div>
-            )}
+              <span className="text-sm text-slate-500">{s.phone || ""} {s.email || ""} {s.gstin || ""}</span>
+            </div>
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-sm text-slate-600">
+              <span>
+                Acct: <strong>{s.account_number_masked || "—"}</strong> · IFSC: <strong>{s.ifsc || "—"}</strong> · UPI: <strong>{s.upi_id || "—"}</strong>
+              </span>
+              {user?.role === "owner" && !s.bank_verified && (
+                <button
+                  className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-800"
+                  onClick={async () => { await api.verifySupplier(s.id); inv(); setMsg(`Verified bank/UPI for ${s.name}.`); }}
+                >✓ Verify bank/UPI details</button>
+              )}
+            </div>
           </div>
         ))}
       </div>
@@ -57,29 +76,45 @@ export function PurchaseOrdersPage() {
   const qc = useQueryClient();
   const suppliers = useQuery({ queryKey: ["suppliers"], queryFn: api.suppliers });
   const pos = useQuery({ queryKey: ["pos"], queryFn: api.purchaseOrders });
-  const [f, setF] = useState({ supplier_id: "", po_number: "", description: "", quantity: 1, unit_price: 0 });
-  const createM = useMutation({ mutationFn: () => api.createPO({
-    supplier_id: f.supplier_id, po_number: f.po_number,
-    items: [{ description: f.description, quantity: Number(f.quantity), unit_price: Number(f.unit_price), tax_rate: 0 }],
-  }), onSuccess: () => qc.invalidateQueries({ queryKey: ["pos"] }) });
+  const [f, setF] = useState({ supplier_id: "", description: "", quantity: 1, unit_price: 0 });
+  const autoTotal = Number(f.quantity || 0) * Number(f.unit_price || 0);
+  const createM = useMutation({
+    mutationFn: () => api.createPO({
+      supplier_id: f.supplier_id,
+      items: [{ description: f.description, quantity: Number(f.quantity), unit_price: Number(f.unit_price), tax_rate: 0 }],
+    }),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["pos"] }); setF({ supplier_id: f.supplier_id, description: "", quantity: 1, unit_price: 0 }); },
+  });
+  const supName = (sid: string) => suppliers.data?.find((s: any) => s.id === sid)?.name || "Supplier";
 
   return (
     <main className="mx-auto max-w-6xl p-4">
-      <h1 className="text-2xl font-bold">{t("purchase_orders")}</h1>
+      <h1 className="text-2xl font-bold">Orders (Optional)</h1>
+      <p className="mt-1 text-sm text-slate-500">Add what you ordered — no PO number needed. Invoices are matched automatically against open orders; paid orders close automatically.</p>
       <form className="mt-4 grid gap-2 rounded-xl bg-white p-5 shadow sm:grid-cols-6" onSubmit={(e: FormEvent) => { e.preventDefault(); createM.mutate(); }}>
-        <label>{t("supplier")}<select className={inp} required value={f.supplier_id} onChange={(e) => setF({ ...f, supplier_id: e.target.value })}>
+        <label className="sm:col-span-2">{t("supplier")}<select className={inp} required value={f.supplier_id} onChange={(e) => setF({ ...f, supplier_id: e.target.value })}>
           <option value="">—</option>{suppliers.data?.map((s: any) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
-        <label>PO No.<input className={inp} required value={f.po_number} onChange={(e) => setF({ ...f, po_number: e.target.value })} /></label>
         <label className="sm:col-span-2">{t("item")}<input className={inp} required value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} /></label>
-        <label>{t("qty")}<input className={inp} type="number" value={f.quantity} onChange={(e) => setF({ ...f, quantity: Number(e.target.value) })} /></label>
-        <label>{t("unit_price")}<input className={inp} type="number" value={f.unit_price} onChange={(e) => setF({ ...f, unit_price: Number(e.target.value) })} /></label>
-        <button className={btn + " self-end sm:col-span-6"}>{t("create_po")}</button>
+        <label>{t("qty")}<input className={inp} type="number" min={1} value={f.quantity} onChange={(e) => setF({ ...f, quantity: Number(e.target.value) })} /></label>
+        <label>{t("unit_price")} (₹)<input className={inp} type="number" min={0} step="0.01" value={f.unit_price} onChange={(e) => setF({ ...f, unit_price: Number(e.target.value) })} /></label>
+        <div className="flex items-center justify-between sm:col-span-6">
+          <span className="text-sm text-slate-600">Auto total: <strong className="text-lg text-emerald-700">{inr(autoTotal)}</strong></span>
+          <button className={btn} disabled={createM.isPending}>Save Order</button>
+        </div>
       </form>
       <div className="mt-4 space-y-2">
         {pos.data?.map((p: any) => (
           <div key={p.id} className="rounded-lg bg-white p-4 shadow">
-            <strong>{p.po_number}</strong> · {inr(p.expected_total)} · {p.status}
-            <ul className="text-sm text-slate-600">{p.items?.map((i: any, ix: number) => <li key={ix}>{i.description} × {i.quantity} @ {inr(i.unit_price)}</li>)}</ul>
+            <div className="flex items-center justify-between">
+              <strong>{supName(p.supplier_id)}</strong>
+              <span>
+                <strong className="mr-2">{inr(p.expected_total)}</strong>
+                <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${p.status === "closed" ? "bg-slate-200 text-slate-700" : "bg-emerald-100 text-emerald-900"}`}>
+                  {p.status}
+                </span>
+              </span>
+            </div>
+            <ul className="mt-1 text-sm text-slate-600">{p.items?.map((i: any, ix: number) => <li key={ix}>{i.description} × {i.quantity} @ {inr(i.unit_price)}</li>)}</ul>
           </div>
         ))}
       </div>

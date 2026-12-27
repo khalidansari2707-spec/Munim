@@ -40,22 +40,58 @@ def ser(row, fields):
     return {f: getattr(row, f) for f in fields}
 
 
-SUP_FIELDS = ["id", "name", "gstin", "phone", "email", "status", "trust_score"]
+SUP_FIELDS = ["id", "name", "contact_name", "gstin", "phone", "email", "status", "trust_score"]
+
+
+def _supplier_out(db: Session, row: Supplier) -> dict:
+    active = db.scalar(select(SupplierBankAccount).where(
+        SupplierBankAccount.supplier_id == row.id, SupplierBankAccount.is_active.is_(True)
+    ))
+    return {
+        **ser(row, SUP_FIELDS),
+        "bank_verified": bool(active and active.verified_at),
+        "account_number_masked": active.account_number_masked if active else None,
+        "ifsc": active.ifsc if active else None,
+        "upi_id": active.upi_id if active else None,
+    }
 
 
 @router.get("/suppliers")
 def list_suppliers(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     rows = db.scalars(select(Supplier).where(Supplier.business_id == user.business_id)).all()
-    return [ser(r, SUP_FIELDS) for r in rows]
+    return [_supplier_out(db, r) for r in rows]
 
 
 @router.post("/suppliers", status_code=201)
 def create_supplier(body: SupplierIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    row = Supplier(id=new_uuid(), business_id=user.business_id, created_by=user.id, **body.model_dump())
-    db.add(row); db.commit(); db.refresh(row)
-    audit_engine.log(db, user.business_id, user.email, "supplier.created", f"Supplier '{row.name}' added.", "supplier", row.id)
+    data = body.model_dump()
+    acct_raw = data.pop("account_number", None)
+    ifsc_raw = data.pop("ifsc", None)
+    upi_raw = data.pop("upi_id", None)
+    bank_name = data.pop("bank_name", None)
+    upi_clean = None
+    if upi_raw:
+        from app.engines.extraction import is_valid_upi_id
+        if not is_valid_upi_id(upi_raw):
+            raise HTTPException(422, "Invalid UPI ID (must be handle@psp with no dot after '@').")
+        upi_clean = upi_raw.strip().lower()
+    row = Supplier(id=new_uuid(), business_id=user.business_id, created_by=user.id, **data)
+    db.add(row); db.flush()
+    if acct_raw or upi_clean:
+        clean = "".join(c for c in (acct_raw or "") if c.isdigit())
+        masked = ("****" + clean[-4:]) if len(clean) >= 4 else (clean or "UPI-ONLY")
+        db.add(SupplierBankAccount(
+            id=new_uuid(), supplier_id=row.id, account_holder=row.name,
+            bank_name=bank_name or None, account_number_masked=masked,
+            account_fingerprint=account_fingerprint(clean) if clean else "",
+            ifsc=(ifsc_raw or "").upper() or None, upi_id=upi_clean,
+            is_active=True, verified_at=None, verified_by=None, effective_from=utcnow(),
+        ))
+    db.commit(); db.refresh(row)
+    audit_engine.log(db, user.business_id, user.email, "supplier.created",
+                     f"Supplier '{row.name}' saved.", "supplier", row.id)
     db.commit()
-    return ser(row, SUP_FIELDS)
+    return _supplier_out(db, row)
 
 
 @router.get("/suppliers/{sid}")
@@ -74,10 +110,10 @@ def get_supplier(sid: str, user: User = Depends(get_current_user), db: Session =
 @router.put("/suppliers/{sid}")
 def update_supplier(sid: str, body: SupplierIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     s = _supplier(db, sid, user.business_id)
-    for k, v in body.model_dump().items():
+    for k, v in body.model_dump(exclude={"bank_name", "account_number", "ifsc", "upi_id"}).items():
         setattr(s, k, v)
     db.commit(); db.refresh(s)
-    return ser(s, SUP_FIELDS)
+    return _supplier_out(db, s)
 
 
 @router.post("/suppliers/{sid}/bank-accounts", status_code=201)
@@ -112,10 +148,17 @@ def add_bank_account(sid: str, body: BankAccountIn, user: User = Depends(require
 def verify_supplier(sid: str, user: User = Depends(require_owner), db: Session = Depends(get_db)):
     s = _supplier(db, sid, user.business_id)
     s.status = "known"
+    active = db.scalar(select(SupplierBankAccount).where(
+        SupplierBankAccount.supplier_id == s.id, SupplierBankAccount.is_active.is_(True)
+    ))
+    if active:
+        active.verified_at = utcnow()
+        active.verified_by = user.id
     db.commit()
-    audit_engine.log(db, user.business_id, user.email, "supplier.verified", f"Supplier '{s.name}' marked verified/known.", "supplier", s.id)
+    audit_engine.log(db, user.business_id, user.email, "supplier.verified",
+                     f"Supplier '{s.name}' and bank/UPI details verified by owner.", "supplier", s.id)
     db.commit()
-    return ser(s, SUP_FIELDS)
+    return _supplier_out(db, s)
 
 
 @router.get("/purchase-orders")
@@ -135,16 +178,17 @@ def list_pos(user: User = Depends(get_current_user), db: Session = Depends(get_d
 def create_po(body: POIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
     _supplier(db, body.supplier_id, user.business_id)
     total = round(sum(i.line_total for i in body.items), 2)
+    internal_po_no = (body.po_number or "").strip() or f"ORD-{new_uuid()[:8].upper()}"
     po = PurchaseOrder(id=new_uuid(), business_id=user.business_id, supplier_id=body.supplier_id,
-                       po_number=body.po_number, status=body.status, issue_date=body.issue_date, expected_total=total)
+                       po_number=internal_po_no, status=body.status, issue_date=body.issue_date, expected_total=total)
     db.add(po); db.flush()
     for i in body.items:
         db.add(POItem(id=new_uuid(), po_id=po.id, description=i.description, sku=i.sku, quantity=i.quantity,
                       unit_price=i.unit_price, tax_rate=i.tax_rate, line_total=i.line_total))
     db.commit(); db.refresh(po)
-    audit_engine.log(db, user.business_id, user.email, "po.created", f"Purchase order {po.po_number} created for ₹{total:,.2f}.", "purchase_order", po.id)
+    audit_engine.log(db, user.business_id, user.email, "po.created", f"Order created for ₹{total:,.2f}.", "purchase_order", po.id)
     db.commit()
-    return {"id": po.id, "po_number": po.po_number, "expected_total": total}
+    return {"id": po.id, "po_number": po.po_number, "expected_total": total, "status": po.status}
 
 
 @router.get("/budgets/status")

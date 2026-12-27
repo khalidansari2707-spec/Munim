@@ -10,6 +10,7 @@ class Supplier(TimestampMixin, Base):
     __tablename__ = "suppliers"
     business_id: Mapped[str] = mapped_column(String(36), index=True)
     name: Mapped[str] = mapped_column(String(200))
+    contact_name: Mapped[str | None] = mapped_column(String(200), nullable=True)
     gstin: Mapped[str | None] = mapped_column(String(20), nullable=True)
     phone: Mapped[str | None] = mapped_column(String(30), nullable=True)
     email: Mapped[str | None] = mapped_column(String(254), nullable=True)

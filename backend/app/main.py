@@ -32,6 +32,11 @@ async def lifespan(_app: FastAPI):
                 if "upi_id" not in cols:
                     with engine.begin() as conn:
                         conn.execute(text("ALTER TABLE supplier_bank_accounts ADD COLUMN upi_id VARCHAR(120)"))
+            if "suppliers" in insp.get_table_names():
+                scols = {c["name"] for c in insp.get_columns("suppliers")}
+                if "contact_name" not in scols:
+                    with engine.begin() as conn:
+                        conn.execute(text("ALTER TABLE suppliers ADD COLUMN contact_name VARCHAR(200)"))
             if "businesses" in insp.get_table_names():
                 bcols = {c["name"] for c in insp.get_columns("businesses")}
                 if "auto_pay_enabled" not in bcols:
