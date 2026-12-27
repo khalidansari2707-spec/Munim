@@ -173,15 +173,16 @@ def verify_invoice(db: Session, invoice: Invoice) -> dict:
     else:
         results.append(CheckResult("supplier", "passed", "low", f"Supplier '{supplier.name}' is a known, verified supplier."))
 
-    # 3. Bank-detail check
+    # 3. Bank-detail & UPI check
     bank_on_inv = invoice.bank_details_on_invoice or {}
     inv_fp = bank_on_inv.get("account_fingerprint") or (account_fingerprint(bank_on_inv.get("account_number", "")) if bank_on_inv.get("account_number") else None)
+    inv_upi = (bank_on_inv.get("upi_id") or "").strip().lower() or None
     if supplier:
         active = db.scalar(select(SupplierBankAccount).where(
             SupplierBankAccount.supplier_id == supplier.id, SupplierBankAccount.is_active.is_(True)))
-        if not bank_on_inv.get("account_number") and not inv_fp:
+        if not bank_on_inv.get("account_number") and not inv_fp and not inv_upi:
             results.append(CheckResult("bank", "warning", "medium",
-                                       "No bank details found on this invoice. Pay only to the registered account after approval."))
+                                       "No bank or UPI details found on this invoice. Pay only to the registered account after approval."))
         elif not active:
             results.append(CheckResult("bank", "failed", "high",
                                        "This supplier has no verified bank account on record. Held until banking details are verified."))
@@ -192,13 +193,32 @@ def verify_invoice(db: Session, invoice: Invoice) -> dict:
                                        {"invoice_ifsc": bank_on_inv.get("ifsc"), "registered_ifsc": active.ifsc, "recently_changed": _recently_changed(db, active)}))
             decisions.append("HOLD")
         else:
-            if _recently_changed(db, active):
-                results.append(CheckResult("bank", "warning", "high",
-                                           "This supplier's bank account was changed recently. Please re-confirm with the supplier by phone before paying.",
-                                           {"recently_changed": True}))
+            if inv_fp:
+                if _recently_changed(db, active):
+                    results.append(CheckResult("bank", "warning", "high",
+                                               "This supplier's bank account was changed recently. Please re-confirm with the supplier by phone before paying.",
+                                               {"recently_changed": True}))
+                    decisions.append("HOLD")
+                else:
+                    results.append(CheckResult("bank", "passed", "low", "Bank details on the invoice match the supplier's registered account."))
+
+        # UPI verification: changed or unknown UPI ID must HOLD payment
+        if inv_upi:
+            reg_upi = (active.upi_id or "").strip().lower() if active else ""
+            if not active or not reg_upi:
+                results.append(CheckResult("upi", "failed", "high",
+                                           f"UPI ID '{inv_upi}' on this invoice is NOT registered for supplier '{supplier.name}'. Held for owner verification.",
+                                           {"invoice_upi_id": inv_upi, "registered_upi_id": None}))
+                decisions.append("HOLD")
+            elif inv_upi != reg_upi:
+                results.append(CheckResult("upi", "failed", "critical",
+                                           f"UPI ID '{inv_upi}' on this invoice does NOT match the supplier's registered UPI ID ('{reg_upi}'). Possible UPI diversion fraud — held for owner verification.",
+                                           {"invoice_upi_id": inv_upi, "registered_upi_id": reg_upi}))
                 decisions.append("HOLD")
             else:
-                results.append(CheckResult("bank", "passed", "low", "Bank details on the invoice match the supplier's registered account."))
+                results.append(CheckResult("upi", "passed", "low",
+                                           f"UPI ID '{inv_upi}' matches the supplier's registered UPI ID.",
+                                           {"upi_id": inv_upi}))
 
     # 4. Duplicate check
     dup_target = None
@@ -302,9 +322,10 @@ def verify_invoice(db: Session, invoice: Invoice) -> dict:
     else:
         decision, risk = "PENDING_OWNER_APPROVAL", "LOW"
 
-    # Extraction failures alone shouldn't silently pass: if extraction failed, hold
-    if any(r.name == "extraction" and r.status == "failed" for r in results) and decision == "PENDING_OWNER_APPROVAL":
-        decision, risk = "HOLD", "HIGH"
+    # Extraction failures or low OCR confidence must never silently pass: hold for owner review
+    if any((r.name == "extraction" and r.status == "failed") or r.name == "extraction_confidence" for r in results):
+        if decision == "PENDING_OWNER_APPROVAL":
+            decision, risk = "HOLD", "HIGH"
 
     status_map = {"BLOCKED": "blocked", "HOLD": "on_hold", "REVIEW": "pending_approval", "PENDING_OWNER_APPROVAL": "pending_approval"}
     invoice.status = status_map[decision]

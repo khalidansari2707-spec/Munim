@@ -18,6 +18,8 @@ class Settings(BaseSettings):
     llm_api_key: str = ""
     llm_model: str = ""
     ocr_engine: str = "tesseract"
+    tesseract_cmd: str = ""
+    tessdata_dir: str = ""
 
     price_tolerance_pct: float = 2.0
     qty_tolerance: int = 0

@@ -26,6 +26,7 @@ class SupplierBankAccount(TimestampMixin, Base):
     account_number_masked: Mapped[str] = mapped_column(String(50))
     account_fingerprint: Mapped[str] = mapped_column(String(64))
     ifsc: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    upi_id: Mapped[str | None] = mapped_column(String(120), nullable=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
     verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     verified_by: Mapped[str | None] = mapped_column(String(36), nullable=True)

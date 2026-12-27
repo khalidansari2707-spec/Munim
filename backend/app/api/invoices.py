@@ -13,7 +13,7 @@ from app.api.deps import get_current_user
 from app.config import get_settings
 from app.database.session import get_db, new_uuid
 from app.engines import audit as audit_engine
-from app.engines.extraction import extract_invoice, extract_text
+from app.engines.extraction import extract_invoice, extract_text_with_confidence
 from app.engines.verification import account_fingerprint, match_supplier, verify_invoice
 from app.models.business import Invoice, InvoiceItem, Payment, PurchaseOrder, Supplier, VerificationResult
 from app.models.user import User
@@ -38,7 +38,11 @@ def _invoice_out(db, inv: Invoice):
         "currency": inv.currency, "po_id": inv.po_id, "po_number": po.po_number if po else None,
         "extraction_confidence": inv.extraction_confidence, "file_sha256": inv.file_sha256,
         "bank_details_on_invoice": {k: v for k, v in (inv.bank_details_on_invoice or {}).items() if k != "account_number"},
-        "has_bank_on_invoice": bool((inv.bank_details_on_invoice or {}).get("account_fingerprint") or (inv.bank_details_on_invoice or {}).get("account_number")),
+        "has_bank_on_invoice": bool(
+            (inv.bank_details_on_invoice or {}).get("account_fingerprint")
+            or (inv.bank_details_on_invoice or {}).get("account_number")
+            or (inv.bank_details_on_invoice or {}).get("upi_id")
+        ),
         "items": [{"description": i.description, "quantity": i.quantity, "unit_price": i.unit_price,
                    "tax_rate": i.tax_rate, "line_total": i.line_total} for i in items],
         "checks": [{"name": c.check_name, "status": c.status, "severity": c.severity,
@@ -78,8 +82,8 @@ async def upload_invoice(
         f.write(data)
 
     sha = hashlib.sha256(data).hexdigest()
-    text, engine = extract_text(file.filename or stored, data)
-    ex = extract_invoice(text, engine)
+    text, engine, ocr_conf = extract_text_with_confidence(file.filename or stored, data)
+    ex = extract_invoice(text, engine, ocr_confidence=ocr_conf)
 
     inv = Invoice(
         id=new_uuid(), business_id=user.business_id, supplier_id=supplier_id,
@@ -87,6 +91,7 @@ async def upload_invoice(
         subtotal=ex.subtotal or 0.0, tax_total=ex.tax_total or 0.0, total_amount=ex.total_amount or 0.0,
         bank_details_on_invoice={
             "account_number": ex.bank_account, "ifsc": ex.bank_ifsc, "bank_name": ex.bank_name,
+            "upi_id": ex.upi_id,
             "account_fingerprint": account_fingerprint(ex.bank_account) if ex.bank_account else None,
         },
         file_path=path, file_sha256=sha, status="extracted", po_id=po_id,
@@ -155,6 +160,8 @@ def update_fields(iid: str, body: InvoiceFieldsUpdate, user: User = Depends(get_
                                            "account_number": v, "account_fingerprint": account_fingerprint(v)}
         elif k == "bank_ifsc":
             inv.bank_details_on_invoice = {**(inv.bank_details_on_invoice or {}), "ifsc": v}
+        elif k == "upi_id":
+            inv.bank_details_on_invoice = {**(inv.bank_details_on_invoice or {}), "upi_id": v.strip().lower() if v else None}
         elif k in ("invoice_number", "invoice_date", "due_date", "subtotal", "tax_total", "total_amount", "po_id", "supplier_id"):
             setattr(inv, k, v)
     db.commit(); db.refresh(inv)

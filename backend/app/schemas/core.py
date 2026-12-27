@@ -17,6 +17,7 @@ class BankAccountIn(BaseModel):
     bank_name: str | None = None
     account_number: str = Field(min_length=6, max_length=30)
     ifsc: str | None = None
+    upi_id: str | None = None
 
 
 class POItemIn(BaseModel):
@@ -74,6 +75,7 @@ class InvoiceFieldsUpdate(BaseModel):
     supplier_id: str | None = None
     bank_account: str | None = None
     bank_ifsc: str | None = None
+    upi_id: str | None = None
 
 
 class DecisionIn(BaseModel):

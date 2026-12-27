@@ -45,12 +45,14 @@ def _out(db, p: Payment):
 
 def _bank_snapshot(db, inv: Invoice) -> dict:
     snap = {"invoice_bank_fingerprint": (inv.bank_details_on_invoice or {}).get("account_fingerprint"),
-            "invoice_ifsc": (inv.bank_details_on_invoice or {}).get("ifsc")}
+            "invoice_ifsc": (inv.bank_details_on_invoice or {}).get("ifsc"),
+            "invoice_upi_id": ((inv.bank_details_on_invoice or {}).get("upi_id") or "").strip().lower() or None}
     if inv.supplier_id:
         active = db.scalar(select(SupplierBankAccount).where(
             SupplierBankAccount.supplier_id == inv.supplier_id, SupplierBankAccount.is_active.is_(True)))
         snap["registered_fingerprint"] = active.account_fingerprint if active else None
         snap["registered_account_id"] = active.id if active else None
+        snap["registered_upi_id"] = (active.upi_id or "").strip().lower() or None if active else None
     return snap
 
 
@@ -154,6 +156,9 @@ def veriswap_gate(db: Session, user: User, p: Payment, inv: Invoice) -> tuple[bo
     if snap.get("registered_account_id") and now_snap.get("registered_account_id") \
             and snap["registered_account_id"] != now_snap["registered_account_id"]:
         return False, "Supplier bank account changed after approval. Re-verify before paying."
+    if snap.get("invoice_upi_id") and now_snap.get("registered_upi_id") \
+            and snap["invoice_upi_id"] != now_snap["registered_upi_id"]:
+        return False, "Supplier UPI ID changed after approval. Re-verify before paying."
     bs = budget_status(db, user.business_id)
     if bs["configured"] and inv.total_amount > bs["remaining"] + 0.01 and not p.override_budget:
         # remaining already includes this payment? approved counts in used; re-check: if total alone > limit, definitely deny

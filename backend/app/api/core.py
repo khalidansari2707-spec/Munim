@@ -65,7 +65,7 @@ def get_supplier(sid: str, user: User = Depends(get_current_user), db: Session =
                        .order_by(SupplierBankAccount.created_at.desc())).all()
     return {**ser(s, SUP_FIELDS), "bank_accounts": [
         {"id": b.id, "account_holder": b.account_holder, "bank_name": b.bank_name,
-         "account_number_masked": b.account_number_masked, "ifsc": b.ifsc, "is_active": b.is_active,
+         "account_number_masked": b.account_number_masked, "ifsc": b.ifsc, "upi_id": b.upi_id, "is_active": b.is_active,
          "verified_at": b.verified_at.isoformat() if b.verified_at else None,
          "effective_from": b.effective_from.isoformat() if b.effective_from else None,
          "created_at": b.created_at.isoformat() if b.created_at else None} for b in banks]}
@@ -88,18 +88,24 @@ def add_bank_account(sid: str, body: BankAccountIn, user: User = Depends(require
             SupplierBankAccount.supplier_id == s.id, SupplierBankAccount.is_active.is_(True))).all():
         old.is_active = False
     clean = "".join(c for c in body.account_number if c.isdigit())
+    upi_clean = None
+    if body.upi_id:
+        from app.engines.extraction import is_valid_upi_id
+        if not is_valid_upi_id(body.upi_id):
+            raise HTTPException(422, "Invalid UPI ID (must be handle@psp with no dot after '@').")
+        upi_clean = body.upi_id.strip().lower()
     row = SupplierBankAccount(
         id=new_uuid(), supplier_id=s.id, account_holder=body.account_holder, bank_name=body.bank_name,
         account_number_masked="****" + clean[-4:], account_fingerprint=account_fingerprint(clean),
-        ifsc=(body.ifsc or "").upper() or None, is_active=True,
+        ifsc=(body.ifsc or "").upper() or None, upi_id=upi_clean, is_active=True,
         verified_at=utcnow(), verified_by=user.id, effective_from=utcnow(),
     )
     db.add(row); db.commit(); db.refresh(row)
     audit_engine.log(db, user.business_id, user.email, "supplier.bank_changed",
                      f"Bank account for '{s.name}' updated (…{clean[-4:]}). Previous account deactivated.",
-                     "supplier", s.id, {"ifsc": row.ifsc})
+                     "supplier", s.id, {"ifsc": row.ifsc, "upi_id": row.upi_id})
     db.commit()
-    return {"id": row.id, "account_number_masked": row.account_number_masked, "ifsc": row.ifsc, "is_active": True}
+    return {"id": row.id, "account_number_masked": row.account_number_masked, "ifsc": row.ifsc, "upi_id": row.upi_id, "is_active": True}
 
 
 @router.post("/suppliers/{sid}/verify")

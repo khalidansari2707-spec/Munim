@@ -23,6 +23,17 @@ async def lifespan(_app: FastAPI):
         import app.models.user  # noqa: F401
         import app.models.business  # noqa: F401
         Base.metadata.create_all(bind=engine)
+        # Dev convenience: ensure newly added nullable columns exist on legacy SQLite DBs
+        try:
+            from sqlalchemy import inspect, text
+            insp = inspect(engine)
+            if "supplier_bank_accounts" in insp.get_table_names():
+                cols = {c["name"] for c in insp.get_columns("supplier_bank_accounts")}
+                if "upi_id" not in cols:
+                    with engine.begin() as conn:
+                        conn.execute(text("ALTER TABLE supplier_bank_accounts ADD COLUMN upi_id VARCHAR(120)"))
+        except Exception as exc:
+            logging.getLogger("munim").warning("sqlite column check skipped: %s", exc)
     yield
 
 

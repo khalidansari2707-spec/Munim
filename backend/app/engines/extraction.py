@@ -5,10 +5,124 @@ binary is present. Otherwise extraction is empty/low-confidence and the owner
 corrects fields in the UI (audited) before verification — never guessed.
 """
 import io
+import os
 import re
+import shutil
 from datetime import date, datetime
 
 from pydantic import BaseModel
+
+from app.config import get_settings
+
+DEVANAGARI_DIGITS = str.maketrans("०१२३४५६७८९", "0123456789")
+WINDOWS_TESSERACT_DEFAULT = r"C:\Program Files\Tesseract-OCR\tesseract.exe"
+LOCAL_TESSDATA_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "tessdata"))
+OCR_LANGS = "eng+hin+mar"
+
+
+def normalize_devanagari_digits(text: str) -> str:
+    """Convert Devanagari digits (०-९) to ASCII digits (0-9) for reliable parsing."""
+    return text.translate(DEVANAGARI_DIGITS)
+
+
+UPI_TOKEN = r"[a-zA-Z0-9.\-_]{2,64}@[a-zA-Z0-9]{2,32}"
+
+
+def is_valid_upi_id(value: str | None) -> bool:
+    """Validate UPI ID syntax: handle@psp with NO dot allowed after '@' (dots = email)."""
+    if not value:
+        return False
+    v = value.strip()
+    if "@" not in v:
+        return False
+    local, _, domain = v.partition("@")
+    if not local or not domain or "." in domain or "@" in domain:
+        return False
+    return bool(re.fullmatch(UPI_TOKEN, v))
+
+
+def extract_upi_id(text: str) -> str | None:
+    """Extract a UPI ID without confusing it with email addresses (dot after '@' = email)."""
+    # Prefer explicitly labeled UPI IDs first
+    for m in re.finditer(rf"(?:UPI(?:\s*(?:ID|VPA|आयडी))?|यूपीआई(?:\s*आयडी)?)\s*[:\-]?\s*([^\s,;|]+)", text, re.I):
+        cand = m.group(1).strip(".,;:()[]{}<>\"'")
+        if is_valid_upi_id(cand):
+            return cand.lower()
+    # Fallback: scan standalone tokens, rejecting anything with '.' after '@'
+    for m in re.finditer(rf"(?<![\w.\-])({UPI_TOKEN})(?![\w.\-])", text):
+        cand = m.group(1)
+        if is_valid_upi_id(cand):
+            return cand.lower()
+    return None
+
+
+def _configure_tesseract():
+    import pytesseract  # type: ignore
+    s = get_settings()
+    candidates = [
+        s.tesseract_cmd.strip() if s.tesseract_cmd else "",
+        shutil.which("tesseract") or "",
+        WINDOWS_TESSERACT_DEFAULT,
+    ]
+    for cmd in candidates:
+        if cmd and os.path.isfile(cmd):
+            pytesseract.pytesseract.tesseract_cmd = cmd
+            break
+    return pytesseract
+
+
+def _tessdata_config(pytesseract) -> tuple[str, str]:
+    """Configure TESSDATA_PREFIX (avoids Windows quote bugs) and return ('', lang_string)."""
+    s = get_settings()
+    tessdir = ""
+    if s.tessdata_dir and os.path.isdir(s.tessdata_dir):
+        tessdir = os.path.abspath(s.tessdata_dir)
+    elif os.path.isdir(LOCAL_TESSDATA_DIR) and any(
+        os.path.isfile(os.path.join(LOCAL_TESSDATA_DIR, f"{l}.traineddata")) for l in ("hin", "mar")
+    ):
+        tessdir = LOCAL_TESSDATA_DIR
+    if tessdir:
+        os.environ["TESSDATA_PREFIX"] = tessdir
+    try:
+        avail = set(pytesseract.get_languages(config=""))
+    except Exception:
+        avail = {"eng"}
+    chosen = [l for l in ("eng", "hin", "mar") if l in avail]
+    lang = "+".join(chosen) if chosen else "eng"
+    return "", lang
+
+
+def _ocr_image(img) -> tuple[str, float, str]:
+    """OCR a PIL image with Tesseract (eng+hin+mar). Returns (text, confidence_0_to_1, lang_used)."""
+    pytesseract = _configure_tesseract()
+    config, lang = _tessdata_config(pytesseract)
+    data = pytesseract.image_to_data(img, lang=lang, config=config, output_type=pytesseract.Output.DICT)
+    words: list[str] = []
+    confs: list[float] = []
+    n = len(data.get("text", []))
+    prev_line = None
+    for i in range(n):
+        w = (data["text"][i] or "").strip()
+        if not w:
+            continue
+        line_key = (data["block_num"][i], data["par_num"][i], data["line_num"][i])
+        if prev_line is not None and line_key != prev_line:
+            words.append("\n")
+        prev_line = line_key
+        words.append(w)
+        try:
+            c = float(data["conf"][i])
+            if c >= 0:
+                confs.append(c)
+        except (ValueError, TypeError):
+            pass
+    # Join words cleanly without extra spaces around newlines
+    raw_lines = " ".join(words).split("\n")
+    text = "\n".join(line.strip() for line in raw_lines if line.strip())
+    if not text.strip():
+        text = pytesseract.image_to_string(img, lang=lang, config=config)
+    mean_conf = round((sum(confs) / len(confs)) / 100.0, 2) if confs else 0.0
+    return text, mean_conf, lang
 
 
 class ExtractedItem(BaseModel):
@@ -32,6 +146,7 @@ class ExtractedInvoice(BaseModel):
     bank_account: str | None = None
     bank_ifsc: str | None = None
     bank_name: str | None = None
+    upi_id: str | None = None
     items: list[ExtractedItem] = []
     confidence: float = 0.0
     raw_text_preview: str = ""
@@ -88,8 +203,8 @@ def _unescape(s: str) -> str:
     return s.replace("\\n", "\n").replace("\\(", "(").replace("\\)", ")").replace("\\\\", "\\")
 
 
-def extract_text(filename: str, data: bytes) -> tuple[str, str]:
-    """Return (text, engine). Never raises."""
+def extract_text_with_confidence(filename: str, data: bytes) -> tuple[str, str, float | None]:
+    """Return (text, engine, ocr_confidence_0_to_1_or_None). Never raises."""
     lower = filename.lower()
     if lower.endswith(".pdf"):
         try:
@@ -97,82 +212,123 @@ def extract_text(filename: str, data: bytes) -> tuple[str, str]:
             doc = fitz.open(stream=data, filetype="pdf")
             text = "\n".join(page.get_text() for page in doc)
             if text.strip():
-                return text, "pymupdf_text_layer"
-            # scanned PDF without text layer: fall through to OCR attempt on first page image
+                return text, "pymupdf_text_layer", None
+            # Scanned PDF without text layer: OCR ALL pages with Tesseract (eng+hin+mar)
             try:
-                import pytesseract  # type: ignore
-                if len(doc):
-                    pix = doc[0].get_pixmap(dpi=200)
-                    img = pytesseract.image_to_string(__import__("PIL.Image", fromlist=["Image"]).open(io.BytesIO(pix.tobytes("png"))), lang="eng+hin+mar")
-                    return img, "tesseract"
-            except Exception:
-                pass
-            return "", "pdf_no_text_layer_ocr_unavailable"
+                from PIL import Image  # type: ignore
+                page_texts: list[str] = []
+                page_confs: list[float] = []
+                lang_used = "eng"
+                for page in doc:
+                    pix = page.get_pixmap(dpi=200)
+                    img = Image.open(io.BytesIO(pix.tobytes("png")))
+                    ptxt, pconf, lang_used = _ocr_image(img)
+                    if ptxt.strip():
+                        page_texts.append(ptxt)
+                        page_confs.append(pconf)
+                combined = "\n".join(page_texts)
+                avg_conf = round(sum(page_confs) / len(page_confs), 2) if page_confs else 0.0
+                if combined.strip():
+                    return combined, f"tesseract:{lang_used}", avg_conf
+                return "", f"tesseract_empty:{lang_used}", 0.0
+            except Exception as exc:
+                return "", f"pdf_no_text_layer_ocr_unavailable:{type(exc).__name__}", 0.0
         except Exception:
             text = _pdf_text_naive(data)
-            return (text, "pdf_naive_text_layer") if text.strip() else ("", "pdf_parse_unavailable")
+            return (text, "pdf_naive_text_layer", None) if text.strip() else ("", "pdf_parse_unavailable", 0.0)
     if lower.endswith((".jpg", ".jpeg", ".png")):
         try:
-            import pytesseract  # type: ignore
             from PIL import Image  # type: ignore
-            text = pytesseract.image_to_string(Image.open(io.BytesIO(data)), lang="eng+hin+mar")
-            return text, "tesseract"
-        except Exception:
-            return "", "ocr_unavailable_manual_correction_needed"
+            img = Image.open(io.BytesIO(data))
+            txt, conf, lang_used = _ocr_image(img)
+            if txt.strip():
+                return txt, f"tesseract:{lang_used}", conf
+            return "", f"tesseract_empty:{lang_used}", 0.0
+        except Exception as exc:
+            return "", f"ocr_unavailable_manual_correction_needed:{type(exc).__name__}", 0.0
     # txt / json / unknown
     try:
-        return data.decode("utf-8", errors="ignore"), "plain_text"
+        return data.decode("utf-8", errors="ignore"), "plain_text", None
     except Exception:
-        return "", "unreadable"
+        return "", "unreadable", 0.0
 
 
-def extract_invoice(text: str, engine: str = "rule_based") -> ExtractedInvoice:
+def extract_text(filename: str, data: bytes) -> tuple[str, str]:
+    """Backwards-compatible wrapper returning (text, engine)."""
+    text, engine, _conf = extract_text_with_confidence(filename, data)
+    return text, engine
+
+
+def extract_invoice(text: str, engine: str = "rule_based", ocr_confidence: float | None = None) -> ExtractedInvoice:
     ex = ExtractedInvoice(engine=engine, raw_text_preview=text[:2000])
     if not text.strip():
         return ex
+    # Normalize Devanagari digits (०-९ -> 0-9) before structured field parsing
+    text = normalize_devanagari_digits(text)
     low = text.lower()
     ex.injection_flag = any(re.search(p, low) for p in INJECTION_PATTERNS)
 
-    m = re.search(r"(?:invoice\s*(no\.?|number|#))\s*[:#]?\s*([A-Za-z0-9\-/]+)", text, re.I)
+    # Reject anything with a dot after '@' (emails like name@gmail.com or name@bank.in are NOT UPI IDs)
+    m = re.search(
+        r"(?:invoice\s*(?:no\.?|number|#)|बिल\s*(?:क्र\.?|क्रमांक|नंबर|नं\.?)|पावती\s*(?:क्र\.?|क्रमांक|नंबर|नं\.?)|इनवॉइस\s*(?:क्र\.?|क्रमांक|नंबर|नं\.?)|बीजक\s*(?:क्र\.?|क्रमांक|नंबर))\s*[:#\-]?\s*([A-Za-z0-9\u0900-\u097F\-/]+)",
+        text, re.I,
+    )
     if m:
-        ex.invoice_number = m.group(2)
+        ex.invoice_number = m.group(1).strip()
     if not ex.invoice_number:
         m = re.search(r"\bINV[-/]?\d+\b", text, re.I)
         if m:
             ex.invoice_number = m.group(0)
-    m = re.search(r"Purchase Order\s*(?:No\.?)?\s*[:#]?\s*([A-Za-z0-9\-/]+)", text, re.I)
-    if m:
-        ex.po_number = m.group(1)
 
-    m = re.search(r"From\s*:\s*(.+)", text)
+    m = re.search(
+        r"(?:Purchase\s*Order\s*(?:No\.?|#)?|PO\s*(?:No\.?|#)|खरेदी\s*ऑर्डर\s*(?:क्र\.?|क्रमांक|नंबर|नं\.?)|क्रय\s*आदेश\s*(?:क्र\.?|क्रमांक|नंबर|नं\.?)|ऑर्डर\s*(?:क्र\.?|क्रमांक|नंबर|नं\.?))\s*[:#\-]?\s*([A-Za-z0-9\u0900-\u097F\-/]+)",
+        text, re.I,
+    )
+    if m:
+        ex.po_number = m.group(1).strip()
+
+    m = re.search(
+        r"(?:From|Supplier|विक्रेता|पुरवठादार|सप्लायर|प्रेषक)\s*[:\-]\s*(.+)",
+        text, re.I,
+    )
     if m:
         ex.supplier_name = m.group(1).strip()
-    if not ex.supplier_name:
-        m = re.search(r"Supplier\s*:\s*(.+)", text, re.I)
-        if m:
-            ex.supplier_name = m.group(1).strip()
 
     m = re.search(r"\b(\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z])\b", text)
     if m:
         ex.supplier_gstin = m.group(1)
 
-    for label, attr in (("Invoice Date", "invoice_date"), ("Date", "invoice_date"), ("Due Date", "due_date")):
-        m = re.search(rf"{label}\s*[:\-]\s*(\d{{2}}[-/]\d{{2}}[-/]\d{{4}}|\d{{4}}-\d{{2}}-\d{{2}}|\d{{1,2}}\s+[A-Za-z]+\s+\d{{4}})", text, re.I)
+    date_pat = r"(\d{2}[-/]\d{2}[-/]\d{4}|\d{4}-\d{2}-\d{2}|\d{1,2}\s+[A-Za-z]+\s+\d{4})"
+    for label, attr in (
+        (r"Invoice\s*Date|बिल\s*दिनांक|पावती\s*दिनांक", "invoice_date"),
+        (r"Date|दिनांक|तारीख", "invoice_date"),
+        (r"Due\s*Date|देय\s*दिनांक|देय\s*तारीख|अंतिम\s*तारीख", "due_date"),
+    ):
+        m = re.search(rf"(?:{label})\s*[:\-]\s*{date_pat}", text, re.I)
         if m and getattr(ex, attr) is None:
             setattr(ex, attr, _date(m.group(1)))
 
-    m = re.search(r"Account(?:\s*Number)?\s*[:\-]?\s*(\d[\d\s]{8,}\d)", text, re.I)
+    m = re.search(
+        r"(?:Account(?:\s*(?:Number|No\.?))?|खाता\s*(?:क्र\.?|क्रमांक|नंबर|नं\.?)|खाते\s*(?:क्र\.?|क्रमांक|नंबर|नं\.?)|बँक\s*खाते\s*(?:क्र\.?|क्रमांक|नंबर)?|बैंक\s*खाता\s*(?:क्र\.?|क्रमांक|नंबर)?)\s*[:\-]?\s*(\d[\d\s]{8,}\d)",
+        text, re.I,
+    )
     if m:
         ex.bank_account = re.sub(r"\D", "", m.group(1))
     m = re.search(r"\b([A-Z]{4}0[A-Z0-9]{6})\b", text)
     if m:
         ex.bank_ifsc = m.group(1)
-    m = re.search(r"Bank\s*:\s*(.+)", text, re.I)
+    m = re.search(r"(?:Bank|बैंक|बँक)\s*[:\-]\s*(.+)", text, re.I)
     if m:
         ex.bank_name = m.group(1).strip()
 
-    for label, attr in (("Subtotal", "subtotal"), ("Tax Total|GST", "tax_total"), ("Grand Total|Total Amount|Total Payable|Total", "total_amount")):
-        m = re.search(rf"{label}\s*[:\-]?\s*{AMOUNT}", text, re.I)
+    ex.upi_id = extract_upi_id(text)
+
+    for label, attr in (
+        (r"Subtotal|उप[\-\s]?कुल|उप[\-\s]?एकूण", "subtotal"),
+        (r"Tax\s*Total|GST|जीएसटी|टॅक्स", "tax_total"),
+        (r"Grand\s*Total|Total\s*Amount|Total\s*Payable|Total|कुल\s*राशि|कुल\s*रकम|कुल\s*योग|एकूण\s*रक्कम|कुल|एकूण", "total_amount"),
+    ):
+        m = re.search(rf"(?:{label})\s*[:\-]?\s*{AMOUNT}", text, re.I)
         if m:
             setattr(ex, attr, _money(m.group(1)))
     if ex.total_amount is None:
@@ -183,10 +339,11 @@ def extract_invoice(text: str, engine: str = "rule_based") -> ExtractedInvoice:
             except ValueError:
                 pass
 
-    # item rows: description | qty | unit_price | tax% | line_total   (also comma/space separated)
+    # item rows: description | qty | unit_price | tax% | line_total   (also comma separated)
+    skip_words = ("total", "subtotal", "कुल", "एकूण", "उपकुल", "उप एकूण", "उप-कुल")
     for line in text.splitlines():
-        m = re.match(r"\s*(.+?)[|,]\s*(\d+(?:\.\d+)?)\s*[|,]\s*([\d,]+(?:\.\d+)?)\s*(?:[|,]\s*(\d+(?:\.\d+)?)\s*)?[|,]\s*([\d,]+(?:\.\d+)?)\s*$", line)
-        if m and "total" not in line.lower() and "subtotal" not in line.lower():
+        m = re.match(r"\s*(.+?)[|,]\s*(\d+(?:\.\d+)?)\s*[|,]\s*₹?\s*([\d,]+(?:\.\d+)?)\s*(?:[|,]\s*(\d+(?:\.\d+)?)\s*)?[|,]\s*₹?\s*([\d,]+(?:\.\d+)?)\s*$", line)
+        if m and not any(w in line.lower() for w in skip_words):
             desc = m.group(1).strip()
             if len(desc) >= 2:
                 qty, price, total = float(m.group(2)), _money(m.group(3)), _money(m.group(5))
@@ -194,7 +351,11 @@ def extract_invoice(text: str, engine: str = "rule_based") -> ExtractedInvoice:
                 ex.items.append(ExtractedItem(description=desc, quantity=qty, unit_price=price, tax_rate=tax, line_total=total))
 
     fields = [ex.invoice_number, ex.supplier_name or ex.supplier_gstin, ex.invoice_date, ex.total_amount, bool(ex.items)]
-    ex.confidence = round(sum(1 for f in fields if f) / len(fields), 2)
-    if engine.startswith("ocr_unavailable") or engine == "pdf_no_text_layer_ocr_unavailable":
+    field_conf = round(sum(1 for f in fields if f) / len(fields), 2)
+    if ocr_confidence is not None:
+        ex.confidence = round(min(field_conf, max(0.0, ocr_confidence)), 2)
+    else:
+        ex.confidence = field_conf
+    if engine.startswith(("ocr_unavailable", "pdf_no_text_layer_ocr_unavailable", "tesseract_empty")):
         ex.confidence = 0.0
     return ex

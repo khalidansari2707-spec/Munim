@@ -10,6 +10,7 @@ psycopg[binary]>=3.2
 python-multipart>=0.0.9
 PyMuPDF>=1.24
 Pillow>=10.0
+pytesseract>=0.3.10
 # OCR: pytesseract is used only if the system Tesseract binary is present
 # (eng+hin+mar). PaddleOCR stays optional behind OCR_ENGINE=paddle.
 # LLM: provider is env-configured (LLM_PROVIDER/LLM_API_KEY); unset = rule_based.
