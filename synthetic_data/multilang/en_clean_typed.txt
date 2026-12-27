@@ -1,0 +1,14 @@
+From: Pacific Wholesale Foods
+GSTIN: 27AAKCP5678A1Z2
+Email: billing@pacificwholesale.com
+Invoice No: INV-ML-101
+Date: 27-12-2026
+Purchase Order No: PO-1001
+Atta 10kg bag | 25 | 546.00 | 13650.00
+Sugar 1kg | 25 | 54.00 | 1350.00
+Subtotal: 15000.00
+Total: 15000.00
+Account Number: 123456789012
+IFSC: SBIN0123456
+UPI ID: pacific@okaxis
+Bank: Synthetic Bank

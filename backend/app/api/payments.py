@@ -103,6 +103,11 @@ def decide(pid: str, body: DecisionIn, user: User = Depends(get_current_user), d
     if body.action == "approve":
         if blocked or inv.status == "blocked":
             raise HTTPException(403, "Cannot approve a BLOCKED invoice (duplicate / blocked supplier / receipt-only proof).")
+        owner_corrected = bool((inv.raw_extracted_json or {}).get("owner_corrected"))
+        if any(c.check_name == "extraction" and c.status == "failed" for c in checks):
+            raise HTTPException(403, "Cannot approve invoice with missing required fields. Correct the invoice fields and re-verify first.")
+        if inv.extraction_confidence < 0.5 and not owner_corrected:
+            raise HTTPException(403, "Cannot approve a low-confidence invoice until the owner reviews and corrects its fields.")
         if body.override_budget:
             bs = budget_status(db, user.business_id)
             if bs["configured"] and not bs["allow_override"]:
@@ -132,6 +137,9 @@ def veriswap_gate(db: Session, user: User, p: Payment, inv: Invoice) -> tuple[bo
         return False, "Only the owner can execute a payment."
     if p.status != "approved":
         return False, "Payment has not been approved by the owner."
+    owner_corrected = bool((inv.raw_extracted_json or {}).get("owner_corrected"))
+    if inv.extraction_confidence < 0.5 and not owner_corrected:
+        return False, "Low-confidence invoice has not been corrected by the owner."
     if abs(p.amount - inv.total_amount) > 0.01:
         return False, "Payment amount does not match the invoice amount."
     checks = db.scalars(select(VerificationResult).where(VerificationResult.invoice_id == inv.id)).all()

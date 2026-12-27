@@ -164,6 +164,7 @@ def update_fields(iid: str, body: InvoiceFieldsUpdate, user: User = Depends(get_
             inv.bank_details_on_invoice = {**(inv.bank_details_on_invoice or {}), "upi_id": v.strip().lower() if v else None}
         elif k in ("invoice_number", "invoice_date", "due_date", "subtotal", "tax_total", "total_amount", "po_id", "supplier_id"):
             setattr(inv, k, v)
+    inv.raw_extracted_json = {**(inv.raw_extracted_json or {}), "owner_corrected": True}
     db.commit(); db.refresh(inv)
     audit_engine.log(db, user.business_id, user.email, "invoice.corrected",
                      f"Invoice '{inv.invoice_number}' fields corrected by owner.", "invoice", inv.id,

@@ -124,19 +124,28 @@ def verify_invoice(db: Session, invoice: Invoice) -> dict:
                               ("date", invoice.invoice_date), ("total", invoice.total_amount or None)] if not v]
     if missing:
         results.append(CheckResult("extraction", "failed", "high", f"Missing required fields: {', '.join(missing)}. Please correct the invoice before approval.", {"missing": missing}))
+        decisions.append("HOLD")
     else:
         results.append(CheckResult("extraction", "passed", "low", "Invoice fields look complete."))
-    if invoice.extraction_confidence < 0.5:
-        results.append(CheckResult("extraction_confidence", "warning", "medium",
-                                   "Extraction confidence is low — please verify the extracted fields against the document.",
+    owner_corrected = bool((invoice.raw_extracted_json or {}).get("owner_corrected"))
+    if invoice.extraction_confidence < 0.5 and not owner_corrected:
+        results.append(CheckResult("extraction_confidence", "warning", "high",
+                                   "Extraction confidence is low — please verify and correct the extracted fields against the document before approval.",
                                    {"confidence": invoice.extraction_confidence}))
+        decisions.append("HOLD")
     if items:
         line_sum = round(sum(i.line_total for i in items), 2)
         tax_calc = round(sum(i.line_total * i.tax_rate / 100 for i in items), 2)
         if abs(line_sum - round(invoice.subtotal or line_sum, 2)) > 1.0 and invoice.subtotal:
-            results.append(CheckResult("extraction", "warning", "medium",
+            results.append(CheckResult("extraction", "warning", "high",
                                        f"Line items add up to ₹{line_sum:,.2f} but subtotal says ₹{invoice.subtotal:,.2f}.",
                                        {"line_sum": line_sum, "subtotal": invoice.subtotal}))
+            decisions.append("REVIEW")
+        if invoice.total_amount and not invoice.tax_total and invoice.subtotal and abs(invoice.subtotal - invoice.total_amount) > 1.0:
+            results.append(CheckResult("extraction", "failed", "high",
+                                       f"Subtotal (₹{invoice.subtotal:,.2f}) and total (₹{invoice.total_amount:,.2f}) disagree with no tax. Possible OCR digit error — held for owner review.",
+                                       {"subtotal": invoice.subtotal, "total_amount": invoice.total_amount}))
+            decisions.append("HOLD")
         if invoice.tax_total and abs(tax_calc - invoice.tax_total) > 1.0 and tax_calc > 0:
             results.append(CheckResult("tax", "warning", "medium",
                                        f"Tax on invoice (₹{invoice.tax_total:,.2f}) does not match item tax rates (computed ₹{tax_calc:,.2f}).",

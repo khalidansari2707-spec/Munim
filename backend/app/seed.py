@@ -44,23 +44,23 @@ def run():
                       limit_amount=30000, is_hard_limit=True, allow_override=False))
 
         supplier_specs = [
-            ("Pacific Wholesale Foods", "27AAKCP5678A1Z2", "9812345670", "123456789012", "SBIN0123456", 90),
-            ("National Dairy Supplies", "27AAECN9012B1Z3", "9822345671", "223456789012", "HDFC0123456", 85),
-            ("Golden Grain Traders", "27AAFCG3456C1Z4", "9832345672", "323456789012", "ICIC0123456", 80),
-            ("Fresh Vegetable Mart", "27AAHFV7890D1Z5", "9842345673", "423456789012", "PUNB0123456", 75),
-            ("Metro Household Goods", None, "9852345674", "523456789012", "SBIN0654321", 40),
-            ("Sunrise Oil Mills", "27AAHSO1357E1Z6", "9862345675", "623456789012", "KKBK0123456", 88),
-            ("Classic Tea Traders", "27AAECT2468F1Z7", "9872345676", "723456789012", "BARB0123456", 70),
-            ("City Stationery Hub", None, "9882345677", "823456789012", "SBIN0987654", 20),
+            ("Pacific Wholesale Foods", "27AAKCP5678A1Z2", "9812345670", "123456789012", "SBIN0123456", "pacific@okaxis", 90),
+            ("National Dairy Supplies", "27AAECN9012B1Z3", "9822345671", "223456789012", "HDFC0123456", "nationaldairy@okhdfcbank", 85),
+            ("Golden Grain Traders", "27AAFCG3456C1Z4", "9832345672", "323456789012", "ICIC0123456", "goldengrain@okicici", 80),
+            ("Fresh Vegetable Mart", "27AAHFV7890D1Z5", "9842345673", "423456789012", "PUNB0123456", "freshveg@ybl", 75),
+            ("Metro Household Goods", None, "9852345674", "523456789012", "SBIN0654321", "metrogoods@oksbi", 40),
+            ("Sunrise Oil Mills", "27AAHSO1357E1Z6", "9862345675", "623456789012", "KKBK0123456", "sunriseoil@okaxis", 88),
+            ("Classic Tea Traders", "27AAECT2468F1Z7", "9872345676", "723456789012", "BARB0123456", "classictea@upi", 70),
+            ("City Stationery Hub", None, "9882345677", "823456789012", "SBIN0987654", "citystat@ybl", 20),
         ]
         suppliers = {}
-        for i, (name, gstin, phone, acct, ifsc, trust) in enumerate(supplier_specs):
+        for i, (name, gstin, phone, acct, ifsc, upi_id, trust) in enumerate(supplier_specs):
             s = Supplier(id=new_uuid(), business_id=biz.id, name=name, gstin=gstin, phone=phone,
                          status="known" if i < 4 else "new", trust_score=trust, created_by=owner.id)
             db.add(s); db.flush()
             db.add(SupplierBankAccount(id=new_uuid(), supplier_id=s.id, account_holder=name,
                                        bank_name="Synthetic Bank", account_number_masked="****" + acct[-4:],
-                                       account_fingerprint=account_fingerprint(acct), ifsc=ifsc,
+                                       account_fingerprint=account_fingerprint(acct), ifsc=ifsc, upi_id=upi_id,
                                        is_active=True, verified_at=utcnow(), verified_by=owner.id,
                                        effective_from=utcnow() - timedelta(days=90)))
             suppliers[name] = s

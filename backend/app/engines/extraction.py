@@ -161,11 +161,17 @@ INJECTION_PATTERNS = [
     r"disregard (the )?(rules|instructions)",
 ]
 
-AMOUNT = r"₹?\s*([\d,]+\.\d{2}|[\d,]+)"
+AMOUNT = r"₹?\s*([\d,]+\.\d{2}|[\d.]+,\d{2}|[\d,]+)"
 
 
 def _money(s: str) -> float:
-    return float(s.replace(",", ""))
+    s = s.strip()
+    # OCR sometimes reads decimal '.' as ',' (e.g. '6200,00' -> 6200.00, NOT 620000!)
+    if re.fullmatch(r"[\d.]+,\d{2}", s):
+        s = s.replace(".", "").replace(",", ".")
+    else:
+        s = s.replace(",", "")
+    return float(s)
 
 
 def _date(s: str) -> date | None:
@@ -309,7 +315,7 @@ def extract_invoice(text: str, engine: str = "rule_based", ocr_confidence: float
             setattr(ex, attr, _date(m.group(1)))
 
     m = re.search(
-        r"(?:Account(?:\s*(?:Number|No\.?))?|खाता\s*(?:क्र\.?|क्रमांक|नंबर|नं\.?)|खाते\s*(?:क्र\.?|क्रमांक|नंबर|नं\.?)|बँक\s*खाते\s*(?:क्र\.?|क्रमांक|नंबर)?|बैंक\s*खाता\s*(?:क्र\.?|क्रमांक|नंबर)?)\s*[:\-]?\s*(\d[\d\s]{8,}\d)",
+        r"(?:Account(?:\s*(?:Number|No\.?))?|खाता\s*(?:क्र\.?|क्रमांक|करमांक|नंबर|नं\.?)|खाते\s*(?:क्र\.?|क्रमांक|करमांक|नंबर|नं\.?)|बँक\s*खाते\s*(?:क्र\.?|क्रमांक|करमांक|नंबर)?|बैंक\s*खाता\s*(?:क्र\.?|क्रमांक|करमांक|नंबर)?)\s*[:\-]?\s*(\d[\d\s]{8,}\d)",
         text, re.I,
     )
     if m:
@@ -317,6 +323,12 @@ def extract_invoice(text: str, engine: str = "rule_based", ocr_confidence: float
     m = re.search(r"\b([A-Z]{4}0[A-Z0-9]{6})\b", text)
     if m:
         ex.bank_ifsc = m.group(1)
+    else:
+        # OCR often reads mandatory '0' at position 5 of an IFSC code as capital 'O'
+        m = re.search(r"(?:IFSC|आयएफएससी)\s*[:\-]?\s*([A-Z]{4}[0O][A-Z0-9]{6})\b", text, re.I)
+        if m:
+            raw_ifsc = m.group(1).upper()
+            ex.bank_ifsc = raw_ifsc[:4] + "0" + raw_ifsc[5:]
     m = re.search(r"(?:Bank|बैंक|बँक)\s*[:\-]\s*(.+)", text, re.I)
     if m:
         ex.bank_name = m.group(1).strip()
@@ -326,13 +338,16 @@ def extract_invoice(text: str, engine: str = "rule_based", ocr_confidence: float
     for label, attr in (
         (r"Subtotal|उप[\-\s]?कुल|उप[\-\s]?एकूण", "subtotal"),
         (r"Tax\s*Total|GST|जीएसटी|टॅक्स", "tax_total"),
-        (r"Grand\s*Total|Total\s*Amount|Total\s*Payable|Total|कुल\s*राशि|कुल\s*रकम|कुल\s*योग|एकूण\s*रक्कम|कुल|एकूण", "total_amount"),
+        (r"Grand\s*Total|Total\s*Amount|Total\s*Payable|(?<!Sub)Total|कुल\s*राशि|कुल\s*रार्शा|कुल\s*रकम|कुल\s*योग|एकूण\s*रक्कम|एकूण\s*रककम|(?<!उप[\-\s])कुल|(?<!उप[\-\s])एकूण", "total_amount"),
     ):
         m = re.search(rf"(?:{label})\s*[:\-]?\s*{AMOUNT}", text, re.I)
         if m:
             setattr(ex, attr, _money(m.group(1)))
     if ex.total_amount is None:
-        amounts = [a for a in re.findall(AMOUNT, text) if a.strip(",")]
+        # Never fall back to digits inside IFSC, GSTIN, Account, UPI, Phone, or Date lines
+        skip_line = re.compile(r"\b(?:IFSC|GSTIN|Account|UPI|Date|Email|Phone|Tel)\b|खाता|खाते|दिनांक|आयएफएससी", re.I)
+        safe_lines = "\n".join(l for l in text.splitlines() if not skip_line.search(l))
+        amounts = [a for a in re.findall(AMOUNT, safe_lines) if a.strip(",")]
         if amounts:
             try:
                 ex.total_amount = _money(amounts[-1])

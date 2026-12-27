@@ -281,4 +281,47 @@ def test_blurry_tilted_phone_photo_never_passes_as_payable(client, registered):
         res = verify_invoice(db, inv)
         print(f"\nBLURRY PHOTO -> ocr_conf={ocr_conf}, ex_conf={ex.confidence}, inv={ex.invoice_number}, total={ex.total_amount}, acct={ex.bank_account}, decision={res['decision']}, risk={res['risk_level']}")
         assert res["decision"] != "PENDING_OWNER_APPROVAL"
-        assert res["decision"] in ("HOLD", "REVIEW", "BLOCKED")
+        assert res["decision"] == "HOLD"
+
+
+def test_low_confidence_cannot_be_approved_until_owner_corrects(client, registered):
+    hdr = {"Authorization": f"Bearer {registered['access_token']}"}
+    s = client.post("/suppliers", headers=hdr, json={
+        "name": "Pacific Wholesale Foods", "gstin": "27AAKCP5678A1Z2", "status": "known",
+    }).json()
+    client.post(f"/suppliers/{s['id']}/bank-accounts", headers=hdr, json={
+        "account_number": "123456789012", "ifsc": "SBIN0123456",
+    })
+    from PIL import ImageFilter
+    img = _render_text_image(["From: Pacific Wholesale Foods", "Total: 15000.00"], size=(900, 300), font_size=26)
+    blurry = img.rotate(12, expand=True, fillcolor="#d9d9d9").filter(ImageFilter.GaussianBlur(radius=3.5))
+    up = client.post("/invoices/upload", headers=hdr,
+                     files={"file": ("blurry.jpg", _img_bytes(blurry, "JPEG"), "image/jpeg")}).json()
+    assert up["extraction_confidence"] < 0.5
+    v = client.post(f"/invoices/{up['id']}/verify", headers=hdr).json()
+    assert v["decision"] == "HOLD"
+
+    pays = client.get(f"/payments?invoice_id={up['id']}", headers=hdr).json()
+    assert len(pays) == 1
+    pid = pays[0]["id"]
+
+    # Attempting to approve BEFORE owner correction MUST fail (403)
+    deny = client.post(f"/payments/{pid}/decision", headers=hdr, json={"action": "approve"})
+    assert deny.status_code == 403
+
+    # Owner corrects fields via PUT /invoices/{id}/fields -> re-verify -> approve now allowed
+    fix = client.put(f"/invoices/{up['id']}/fields", headers=hdr, json={
+        "invoice_number": "INV-FIXED-1",
+        "supplier_name": "Pacific Wholesale Foods",
+        "invoice_date": str(date.today()),
+        "total_amount": 1000.0,
+        "subtotal": 1000.0,
+        "bank_account": "123456789012",
+        "bank_ifsc": "SBIN0123456",
+    })
+    assert fix.status_code == 200
+    v2 = client.post(f"/invoices/{up['id']}/verify", headers=hdr).json()
+    assert not any(c["name"] == "extraction" and c["status"] == "failed" for c in v2["checks"])
+    ok = client.post(f"/payments/{pid}/decision", headers=hdr, json={"action": "approve", "reason": "Owner verified paper bill"})
+    assert ok.status_code == 200
+    assert ok.json()["status"] == "approved"
