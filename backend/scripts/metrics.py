@@ -84,7 +84,7 @@ def _eval_extraction_set(name: str, folder: str, entries: list[dict]):
         print(f"  [{mod:<15}] {b['files']:>2} files | {b['exact_fields']:>3}/{b['total_fields']:<3} ({pct:5.1f}%) | {pf}")
 
 
-def _eval_held_out_decisions(folder: str, meta: dict):
+def _eval_held_out_decisions_for_modality(folder: str, meta: dict, modality: str):
     engine = create_engine("sqlite://", connect_args={"check_same_thread": False}, poolclass=StaticPool)
     Session = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
     Base.metadata.create_all(bind=engine)
@@ -94,7 +94,7 @@ def _eval_held_out_decisions(folder: str, meta: dict):
     old_ts = utcnow() - timedelta(days=90)
 
     with Session() as db:
-        biz = Business(id=new_uuid(), name="Held-Out Eval Store", currency="INR", default_language="en")
+        biz = Business(id=new_uuid(), name=f"Held-Out Eval ({modality})", currency="INR", default_language="en")
         db.add(biz); db.flush()
         owner = User(id=new_uuid(), email="eval@munim.local", password_hash="x",
                      full_name="Eval", role="owner", preferred_language="en", business_id=biz.id)
@@ -128,12 +128,11 @@ def _eval_held_out_decisions(folder: str, meta: dict):
                       limit_amount=100000.0, is_hard_limit=True, allow_override=False))
         db.commit()
 
-        # Evaluate ONLY typed scenarios sequentially for decision matrix so clean+dup interact accurately
-        typed_invs = [x for x in meta["invoices"] if x["modality"] == "typed"]
+        invs = [x for x in meta["invoices"] if x["modality"] == modality]
         matched_dec, fraud_total, fraud_caught, rule_violations = 0, 0, 0, 0
 
-        print("\n=== HELD-OUT DECISION MATRIX (isolated in-memory DB, typed scenarios) ===")
-        for gt in typed_invs:
+        print(f"\n=== HELD-OUT DECISION MATRIX [{modality.upper()}] ({len(invs)} cases) ===")
+        for gt in invs:
             ex, _got, data = _extract_row(folder, gt["file"])
             inv = Invoice(
                 id=new_uuid(), business_id=biz.id,
@@ -168,12 +167,17 @@ def _eval_held_out_decisions(folder: str, meta: dict):
                     fraud_caught += 1
                 else:
                     rule_violations += 1
-            print(f"  {gt['file']:<32} expected={gt['expected_decision']:<22} got={dec:<22} {'OK' if ok else 'DIFF'}")
+            print(f"  {gt['file']:<36} expected={gt['expected_decision']:<22} got={dec:<22} {'OK' if ok else 'DIFF'}")
 
-        n = len(typed_invs)
-        print(f"\nInvoice-matching decision accuracy: {matched_dec}/{n} ({100.0 * matched_dec / max(1, n):.1f}%)")
-        print(f"Duplicates/fraud caught:            {fraud_caught}/{fraud_total} ({100.0 * fraud_caught / max(1, fraud_total):.1f}%)")
-        print(f"Approval-rule compliance:           {fraud_total - rule_violations}/{fraud_total} ({100.0 * (fraud_total - rule_violations) / max(1, fraud_total):.1f}% — 0 bad approvals)")
+        n = len(invs)
+        print(f"  -> Decision accuracy:        {matched_dec}/{n} ({100.0 * matched_dec / max(1, n):.1f}%)")
+        print(f"  -> Duplicates/fraud caught:  {fraud_caught}/{fraud_total} ({100.0 * fraud_caught / max(1, fraud_total):.1f}%)")
+        print(f"  -> Approval-rule compliance: {fraud_total - rule_violations}/{fraud_total} ({100.0 * (fraud_total - rule_violations) / max(1, fraud_total):.1f}% — {rule_violations} violations)")
+
+
+def _eval_held_out_decisions(folder: str, meta: dict):
+    for mod in ("typed", "photo", "scanned"):
+        _eval_held_out_decisions_for_modality(folder, meta, mod)
 
 
 def _check_manual_baseline():

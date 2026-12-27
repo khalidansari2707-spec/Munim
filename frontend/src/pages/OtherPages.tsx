@@ -12,18 +12,54 @@ export function PaymentsPage() {
   const approved = useQuery({ queryKey: ["approvedPayments"], queryFn: () => api.payments({ status: "approved" }) });
   const txns = useQuery({ queryKey: ["txns"], queryFn: api.transactions });
   const [msg, setMsg] = useState("");
+  const [checkout, setCheckout] = useState<any>(null);
+  const [paying, setPaying] = useState(false);
+  const [receipt, setReceipt] = useState<any>(null);
+  const paidIds = new Set((txns.data ?? []).map((x: any) => x.payment_id));
+
   const act = async (pid: string, action: string) => {
     setMsg("");
     try {
-      if (action === "simulate") { const r = await api.simulate(pid); setMsg(`✅ ${t("sandbox_paid")}: ${r.transaction.sandbox_txn_id} · ${inr(r.transaction.amount)}`); }
-      else { const r = await api.decide(pid, { action }); setMsg(`${t("payment_status")}: ${r.status}`); }
+      const r = await api.decide(pid, { action });
+      setMsg(`${t("payment_status")}: ${r.status}`);
     } catch (e: any) { setMsg("⛔ " + e.message); }
     qc.invalidateQueries();
   };
+
+  const confirmMockUpi = async () => {
+    if (!checkout || paying) return;
+    setPaying(true);
+    setMsg("");
+    try {
+      const r = await api.simulate(checkout.id);
+      setReceipt({
+        invoice_number: checkout.invoice_number,
+        sandbox_txn_id: r.transaction.sandbox_txn_id,
+        amount: r.transaction.amount,
+        idempotent_replay: Boolean(r.idempotent_replay),
+      });
+      setMsg(
+        r.idempotent_replay
+          ? `ℹ Already paid in sandbox (idempotent replay): ${r.transaction.sandbox_txn_id}`
+          : `✅ ${t("sandbox_paid")}: ${r.transaction.sandbox_txn_id} · ${inr(r.transaction.amount)}`
+      );
+      qc.invalidateQueries();
+    } catch (e: any) {
+      setMsg("⛔ " + e.message);
+      setCheckout(null);
+    } finally {
+      setPaying(false);
+    }
+  };
+
   const Row = ({ p, buttons }: any) => (
     <div className="card flex flex-wrap items-center justify-between gap-2 !p-4">
       <span><Link className="font-semibold underline" to={`/invoices/${p.invoice_id}`}>{p.invoice_number || p.invoice_id.slice(0, 8)}</Link> · <strong>{inr(p.amount)}</strong>
-        <span className={`ml-2 rounded-full px-2 py-0.5 text-xs font-semibold ${statusChip(p.status)}`}>{p.status}</span></span>
+        <span className={`ml-2 rounded-full px-2 py-0.5 text-xs font-semibold ${statusChip(p.status)}`}>{p.status}</span>
+        {p.invoice_status && (p.invoice_status === "blocked" || p.invoice_status === "on_hold") && (
+          <span className="ml-2 rounded-full bg-red-100 px-2 py-0.5 text-xs font-semibold text-red-800">{p.invoice_status}</span>
+        )}
+      </span>
       <span className="flex flex-wrap gap-2">{buttons(p)}</span>
     </div>
   );
@@ -35,20 +71,35 @@ export function PaymentsPage() {
       <h2 className="mt-4 font-bold">⏳ {t("waiting_approval")} ({pending.data?.length ?? 0})</h2>
       <div className="mt-2 space-y-2">
         {pending.data?.map((p: any) => (
-          <Row key={p.id} p={p} buttons={(p: any) => (<>
-            <button className="btn-primary !py-1.5" onClick={() => act(p.id, "approve")}>✅ {t("approve")}</button>
-            <button className="rounded-xl bg-amber-500 px-3 py-1.5 font-medium" onClick={() => act(p.id, "hold")}>⏸️ {t("hold")}</button>
-            <button className="rounded-xl bg-red-600 px-3 py-1.5 font-medium text-white" onClick={() => act(p.id, "reject")}>⛔ {t("reject")}</button>
-          </>)} />
+          <Row key={p.id} p={p} buttons={(p: any) => {
+            const blocked = p.invoice_status === "blocked" || p.invoice_status === "on_hold";
+            return (<>
+              <button
+                className="btn-primary !py-1.5 disabled:opacity-40"
+                disabled={blocked}
+                title={blocked ? "Resolve HOLD/BLOCKED checks on invoice before approving" : ""}
+                onClick={() => act(p.id, "approve")}
+              >✅ {t("approve")}</button>
+              <button className="rounded-xl bg-amber-500 px-3 py-1.5 font-medium" onClick={() => act(p.id, "hold")}>⏸️ {t("hold")}</button>
+              <button className="rounded-xl bg-red-600 px-3 py-1.5 font-medium text-white" onClick={() => act(p.id, "reject")}>⛔ {t("reject")}</button>
+            </>);
+          }} />
         ))}
         {pending.data?.length === 0 && <p className="card text-slate-500">{t("no_pending")}</p>}
       </div>
       <h2 className="mt-6 font-bold">✅ {t("approved_run_sandbox")} ({approved.data?.length ?? 0})</h2>
       <div className="mt-2 space-y-2">
         {approved.data?.map((p: any) => (
-          <Row key={p.id} p={p} buttons={(p: any) => (
-            <button className="rounded-xl bg-slate-900 px-4 py-1.5 font-medium text-white" onClick={() => act(p.id, "simulate")}>🧪 {t("simulate_pay")}</button>
-          )} />
+          <Row key={p.id} p={p} buttons={(p: any) => {
+            const alreadyPaid = paidIds.has(p.id) || p.status === "simulated_success";
+            return (
+              <button
+                className="rounded-xl bg-slate-900 px-4 py-1.5 font-medium text-white disabled:opacity-40"
+                disabled={alreadyPaid}
+                onClick={() => { setReceipt(null); setCheckout(p); }}
+              >{alreadyPaid ? "✓ Paid (TEST MODE)" : `🧪 ${t("simulate_pay")}`}</button>
+            );
+          }} />
         ))}
         {approved.data?.length === 0 && <p className="card text-slate-500">{t("no_approved")}</p>}
       </div>
@@ -57,6 +108,64 @@ export function PaymentsPage() {
         {txns.data?.map((x: any) => <li key={x.id} className="card !p-3 text-sm">✅ <strong>{x.sandbox_txn_id}</strong> · {inr(x.amount)} · {x.status} · {x.simulated_at?.slice(0, 19).replace("T", " ")}</li>)}
         {txns.data?.length === 0 && <li className="text-slate-500">{t("no_txns")}</li>}
       </ul>
+
+      {/* Mock UPI Checkout Popup — strictly TEST MODE, NO PIN / card / bank login fields */}
+      {checkout && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Mock UPI Test Mode Checkout"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+        >
+          <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
+            <div className="rounded-xl border-2 border-amber-500 bg-amber-100 px-3 py-2 text-center text-sm font-extrabold tracking-wide text-amber-950">
+              ⚠ TEST MODE — NO REAL MONEY
+            </div>
+            <h3 className="mt-4 text-xl font-extrabold text-slate-900">Mock UPI Sandbox Checkout</h3>
+            <p className="mt-1 text-xs text-slate-500">
+              Simulated payment ledger only. No UPI PIN, card number, CVV, or bank login is ever collected.
+            </p>
+            {!receipt ? (
+              <>
+                <div className="mt-4 space-y-2 rounded-xl bg-slate-50 p-4 text-sm">
+                  <div className="flex justify-between"><span className="text-slate-500">Invoice</span><strong>{checkout.invoice_number || checkout.invoice_id.slice(0, 8)}</strong></div>
+                  <div className="flex justify-between"><span className="text-slate-500">Amount</span><strong className="text-lg text-emerald-700">{inr(checkout.amount)}</strong></div>
+                  <div className="flex justify-between"><span className="text-slate-500">Mode</span><strong className="text-amber-700">UPI Sandbox (Simulated)</strong></div>
+                  <div className="flex justify-between"><span className="text-slate-500">Gateway Ref</span><span className="font-mono text-xs">TEST-UPI-SANDBOX</span></div>
+                </div>
+                <div className="mt-5 flex gap-2">
+                  <button
+                    className="flex-1 rounded-xl border px-4 py-2.5 font-semibold text-slate-700 hover:bg-slate-50"
+                    disabled={paying}
+                    onClick={() => setCheckout(null)}
+                  >Cancel</button>
+                  <button
+                    className="flex-1 rounded-xl bg-emerald-700 px-4 py-2.5 font-bold text-white hover:bg-emerald-800 disabled:opacity-50"
+                    disabled={paying}
+                    onClick={confirmMockUpi}
+                  >{paying ? "Processing..." : "Confirm Test Payment"}</button>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="mt-4 rounded-xl border border-emerald-300 bg-emerald-50 p-4 text-center">
+                  <div className="text-2xl">✅</div>
+                  <div className="mt-1 font-bold text-emerald-900">
+                    {receipt.idempotent_replay ? "Already Paid (Idempotent Replay)" : "TEST Payment Simulated"}
+                  </div>
+                  <div className="mt-1 font-mono text-sm font-semibold">{receipt.sandbox_txn_id}</div>
+                  <div className="mt-1 text-lg font-extrabold text-emerald-800">{inr(receipt.amount)}</div>
+                  <div className="mt-1 text-xs text-emerald-700">HMAC-signed sandbox ledger entry · Zero real money moved</div>
+                </div>
+                <button
+                  className="mt-4 w-full rounded-xl bg-slate-900 px-4 py-2.5 font-semibold text-white"
+                  onClick={() => { setReceipt(null); setCheckout(null); }}
+                >Close</button>
+              </>
+            )}
+          </div>
+        </div>
+      )}
     </main>
   );
 }
