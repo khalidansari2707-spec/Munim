@@ -1,0 +1,257 @@
+{
+  "suppliers": [
+    {
+      "name": "Deccan Pulse Depot",
+      "gstin": "27AAECD7788Q1Z2",
+      "account": "778899001122",
+      "ifsc": "UTIB0007788",
+      "upi": "deccan@okaxis",
+      "status": "known"
+    },
+    {
+      "name": "नर्मदा आटा मिल",
+      "gstin": "27AAECN8899R1Z3",
+      "account": "889900112233",
+      "ifsc": "PUNB0008899",
+      "upi": "narmada@oksbi",
+      "status": "known"
+    },
+    {
+      "name": "सह्याद्री दुग्धालय",
+      "gstin": "27AAECS9911T1Z4",
+      "account": "990011223344",
+      "ifsc": "KKBK0009911",
+      "upi": "sahyadrimilk@okicici",
+      "status": "known"
+    }
+  ],
+  "purchase_orders": [
+    {
+      "po_number": "PO-V2-101",
+      "supplier": "Deccan Pulse Depot",
+      "items": [
+        {
+          "description": "Toor Dal 1kg",
+          "quantity": 20.0,
+          "unit_price": 150.0,
+          "line_total": 3000.0
+        },
+        {
+          "description": "Moong Dal 1kg",
+          "quantity": 10.0,
+          "unit_price": 110.0,
+          "line_total": 1100.0
+        }
+      ],
+      "total": 4100.0
+    },
+    {
+      "po_number": "PO-V2-201",
+      "supplier": "नर्मदा आटा मिल",
+      "items": [
+        {
+          "description": "गेहूं आटा 5 किलो",
+          "quantity": 10.0,
+          "unit_price": 240.0,
+          "line_total": 2400.0
+        }
+      ],
+      "total": 2400.0
+    },
+    {
+      "po_number": "PO-V2-301",
+      "supplier": "सह्याद्री दुग्धालय",
+      "items": [
+        {
+          "description": "तूप 500 मिली",
+          "quantity": 5.0,
+          "unit_price": 320.0,
+          "line_total": 1600.0
+        }
+      ],
+      "total": 1600.0
+    }
+  ],
+  "invoices": [
+    {
+      "id": "v2_en_clean",
+      "source": "unseen_v2",
+      "language": "en",
+      "file": "v2_en_clean_photo.png",
+      "modality": "photo",
+      "scenario": "clean",
+      "expected_decision": "PENDING_OWNER_APPROVAL",
+      "is_fraud_or_dup": false
+    },
+    {
+      "id": "v2_en_clean",
+      "source": "unseen_v2",
+      "language": "en",
+      "file": "v2_en_clean_scanned.pdf",
+      "modality": "scanned",
+      "scenario": "clean",
+      "expected_decision": "PENDING_OWNER_APPROVAL",
+      "is_fraud_or_dup": false
+    },
+    {
+      "id": "v2_hi_clean",
+      "source": "unseen_v2",
+      "language": "hi",
+      "file": "v2_hi_clean_photo.png",
+      "modality": "photo",
+      "scenario": "clean",
+      "expected_decision": "PENDING_OWNER_APPROVAL",
+      "is_fraud_or_dup": false
+    },
+    {
+      "id": "v2_hi_clean",
+      "source": "unseen_v2",
+      "language": "hi",
+      "file": "v2_hi_clean_scanned.pdf",
+      "modality": "scanned",
+      "scenario": "clean",
+      "expected_decision": "PENDING_OWNER_APPROVAL",
+      "is_fraud_or_dup": false
+    },
+    {
+      "id": "v2_mr_clean",
+      "source": "unseen_v2",
+      "language": "mr",
+      "file": "v2_mr_clean_photo.png",
+      "modality": "photo",
+      "scenario": "clean",
+      "expected_decision": "PENDING_OWNER_APPROVAL",
+      "is_fraud_or_dup": false
+    },
+    {
+      "id": "v2_mr_clean",
+      "source": "unseen_v2",
+      "language": "mr",
+      "file": "v2_mr_clean_scanned.pdf",
+      "modality": "scanned",
+      "scenario": "clean",
+      "expected_decision": "PENDING_OWNER_APPROVAL",
+      "is_fraud_or_dup": false
+    },
+    {
+      "id": "v2_en_overcharge",
+      "source": "unseen_v2",
+      "language": "en",
+      "file": "v2_en_overcharge_photo.png",
+      "modality": "photo",
+      "scenario": "overcharge",
+      "expected_decision": "HOLD",
+      "is_fraud_or_dup": true
+    },
+    {
+      "id": "v2_en_overcharge",
+      "source": "unseen_v2",
+      "language": "en",
+      "file": "v2_en_overcharge_scanned.pdf",
+      "modality": "scanned",
+      "scenario": "overcharge",
+      "expected_decision": "HOLD",
+      "is_fraud_or_dup": true
+    },
+    {
+      "id": "v2_en_dup",
+      "source": "unseen_v2",
+      "language": "en",
+      "file": "v2_en_dup_photo.png",
+      "modality": "photo",
+      "scenario": "duplicate",
+      "expected_decision": "BLOCKED",
+      "is_fraud_or_dup": true
+    },
+    {
+      "id": "v2_en_dup",
+      "source": "unseen_v2",
+      "language": "en",
+      "file": "v2_en_dup_scanned.pdf",
+      "modality": "scanned",
+      "scenario": "duplicate",
+      "expected_decision": "BLOCKED",
+      "is_fraud_or_dup": true
+    },
+    {
+      "id": "v2_en_changed_bank",
+      "source": "unseen_v2",
+      "language": "en",
+      "file": "v2_en_changed_bank_photo.png",
+      "modality": "photo",
+      "scenario": "changed_bank",
+      "expected_decision": "HOLD",
+      "is_fraud_or_dup": true
+    },
+    {
+      "id": "v2_en_changed_bank",
+      "source": "unseen_v2",
+      "language": "en",
+      "file": "v2_en_changed_bank_scanned.pdf",
+      "modality": "scanned",
+      "scenario": "changed_bank",
+      "expected_decision": "HOLD",
+      "is_fraud_or_dup": true
+    },
+    {
+      "id": "v2_en_changed_upi",
+      "source": "unseen_v2",
+      "language": "en",
+      "file": "v2_en_changed_upi_photo.png",
+      "modality": "photo",
+      "scenario": "changed_upi",
+      "expected_decision": "HOLD",
+      "is_fraud_or_dup": true
+    },
+    {
+      "id": "v2_en_changed_upi",
+      "source": "unseen_v2",
+      "language": "en",
+      "file": "v2_en_changed_upi_scanned.pdf",
+      "modality": "scanned",
+      "scenario": "changed_upi",
+      "expected_decision": "HOLD",
+      "is_fraud_or_dup": true
+    },
+    {
+      "id": "v2_en_unknown_supplier",
+      "source": "unseen_v2",
+      "language": "en",
+      "file": "v2_en_unknown_supplier_photo.png",
+      "modality": "photo",
+      "scenario": "unknown_supplier",
+      "expected_decision": "HOLD",
+      "is_fraud_or_dup": true
+    },
+    {
+      "id": "v2_en_unknown_supplier",
+      "source": "unseen_v2",
+      "language": "en",
+      "file": "v2_en_unknown_supplier_scanned.pdf",
+      "modality": "scanned",
+      "scenario": "unknown_supplier",
+      "expected_decision": "HOLD",
+      "is_fraud_or_dup": true
+    },
+    {
+      "id": "v2_en_receipt",
+      "source": "unseen_v2",
+      "language": "en",
+      "file": "v2_en_receipt_photo.png",
+      "modality": "photo",
+      "scenario": "receipt_only",
+      "expected_decision": "BLOCKED",
+      "is_fraud_or_dup": true
+    },
+    {
+      "id": "v2_en_receipt",
+      "source": "unseen_v2",
+      "language": "en",
+      "file": "v2_en_receipt_scanned.pdf",
+      "modality": "scanned",
+      "scenario": "receipt_only",
+      "expected_decision": "BLOCKED",
+      "is_fraud_or_dup": true
+    }
+  ]
+}

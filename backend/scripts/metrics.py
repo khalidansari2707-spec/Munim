@@ -130,8 +130,9 @@ def _eval_held_out_decisions_for_modality(folder: str, meta: dict, modality: str
 
         invs = [x for x in meta["invoices"] if x["modality"] == modality]
         matched_dec, fraud_total, fraud_caught, rule_violations = 0, 0, 0, 0
+        clean_total, clean_passed = 0, 0
 
-        print(f"\n=== HELD-OUT DECISION MATRIX [{modality.upper()}] ({len(invs)} cases) ===")
+        print(f"\n=== DECISION MATRIX [{meta.get('name', 'HELD-OUT').upper()} / {modality.upper()}] ({len(invs)} cases) ===")
         for gt in invs:
             ex, _got, data = _extract_row(folder, gt["file"])
             inv = Invoice(
@@ -167,11 +168,20 @@ def _eval_held_out_decisions_for_modality(folder: str, meta: dict, modality: str
                     fraud_caught += 1
                 else:
                     rule_violations += 1
-            print(f"  {gt['file']:<36} expected={gt['expected_decision']:<22} got={dec:<22} {'OK' if ok else 'DIFF'}")
+            else:
+                clean_total += 1
+                if dec == "PENDING_OWNER_APPROVAL":
+                    clean_passed += 1
+            why = ""
+            if not ok:
+                bad = [f"{c['name']}:{c['status']}" for c in res["checks"] if c["status"] != "passed"]
+                why = f"  ({', '.join(bad)})"
+            print(f"  {gt['file']:<36} expected={gt['expected_decision']:<22} got={dec:<22} {'OK' if ok else 'DIFF'}{why}")
 
         n = len(invs)
-        print(f"  -> Decision accuracy:        {matched_dec}/{n} ({100.0 * matched_dec / max(1, n):.1f}%)")
+        print(f"  -> Clean invoices passed:    {clean_passed}/{clean_total} ({100.0 * clean_passed / max(1, clean_total):.1f}%)")
         print(f"  -> Duplicates/fraud caught:  {fraud_caught}/{fraud_total} ({100.0 * fraud_caught / max(1, fraud_total):.1f}%)")
+        print(f"  -> Decision accuracy:        {matched_dec}/{n} ({100.0 * matched_dec / max(1, n):.1f}%)")
         print(f"  -> Approval-rule compliance: {fraud_total - rule_violations}/{fraud_total} ({100.0 * (fraud_total - rule_violations) / max(1, fraud_total):.1f}% — {rule_violations} violations)")
 
 
@@ -208,8 +218,18 @@ def run():
     # 2. Strictly HELD-OUT set (never used to tune parser!)
     ho_dir = os.path.join(ROOT, "synthetic_data", "held_out")
     ho_meta = json.load(open(os.path.join(ho_dir, "ground_truth.json"), encoding="utf-8"))
+    ho_meta["name"] = "HELD_OUT"
     _eval_extraction_set("held_out (unseen)", ho_dir, ho_meta["invoices"])
     _eval_held_out_decisions(ho_dir, ho_meta)
+
+    # 2b. Fresh UNSEEN_V2 set (different boxed layouts — photo & scanned!)
+    v2_dir = os.path.join(ROOT, "synthetic_data", "unseen_v2")
+    v2_gt = os.path.join(v2_dir, "ground_truth.json")
+    if os.path.exists(v2_gt):
+        v2_meta = json.load(open(v2_gt, encoding="utf-8"))
+        v2_meta["name"] = "UNSEEN_V2 (BOXED)"
+        for mod in ("photo", "scanned"):
+            _eval_held_out_decisions_for_modality(v2_dir, v2_meta, mod)
 
     # 3. Organizer set (reported separately)
     org_dir = os.path.join(ROOT, "synthetic_data", "organizer")

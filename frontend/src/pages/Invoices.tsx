@@ -100,6 +100,7 @@ export function InvoiceDetail() {
         setMsg(`${t("sandbox_paid")}: ${r.transaction.sandbox_txn_id} · ${inr(r.transaction.amount)}`);
       } else {
         const r = await api.decide(pay.id, { action, reason, override_budget: override });
+        setOverride(false);
         setMsg(`${t("payment_status")}: ${r.status}`);
       }
       invalidate();
@@ -218,7 +219,15 @@ export function InvoiceDetail() {
           <h2 className="font-bold">👑 {t("owner_decision")}</h2>
           <p className="text-sm text-slate-500">{t("owner_decision_hint")}</p>
           <textarea className="inp" rows={2} placeholder={t("reason")} value={reason} onChange={(e) => setReason(e.target.value)} aria-label={t("reason")} />
-          <label className="mt-2 flex items-center gap-2 text-sm"><input type="checkbox" checked={override} onChange={(e) => setOverride(e.target.checked)} /> {t("override_budget")}</label>
+          <label className="mt-2 flex items-center gap-2 text-sm">
+            <input
+              type="checkbox"
+              checked={override}
+              disabled={!budget.data?.allow_override}
+              onChange={(e) => setOverride(e.target.checked)}
+            />
+            {t("override_budget")}
+          </label>
           <div className="mt-3 flex flex-wrap gap-2">
             <button className="btn-primary" onClick={() => decide("approve")}>✅ {t("approve")}</button>
             <button className="rounded-xl bg-red-600 px-4 py-2 font-medium text-white" onClick={() => decide("reject")}>⛔ {t("reject")}</button>

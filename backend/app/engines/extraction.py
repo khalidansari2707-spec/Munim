@@ -93,12 +93,26 @@ def _tessdata_config(pytesseract) -> tuple[str, str]:
     return "", lang
 
 
+def _preprocess_for_ocr(img):
+    """General, lightweight grayscale + autocontrast preprocessing for cleaner Tesseract OCR."""
+    try:
+        from PIL import ImageOps  # type: ignore
+        gray = ImageOps.grayscale(img)
+        return ImageOps.autocontrast(gray, cutoff=1)
+    except Exception:
+        return img
+
+
 def _ocr_image_eng_only(img) -> str:
     """Second eng-only OCR pass strictly for ASCII code fields (PO, inv#, acct, IFSC, UPI)."""
     try:
         pytesseract = _configure_tesseract()
         _tessdata_config(pytesseract)
-        return pytesseract.image_to_string(img, lang="eng", config="")
+        prep = _preprocess_for_ocr(img)
+        t3 = pytesseract.image_to_string(prep, lang="eng", config="--psm 3")
+        t6 = pytesseract.image_to_string(prep, lang="eng", config="--psm 6")
+        # Return both passes (kept strictly separate from primary_text so totals/items are never polluted)
+        return t3 + "\n" + t6
     except Exception:
         return ""
 
@@ -137,12 +151,32 @@ def _has_devanagari_digits(raw_str: str) -> bool:
     return any("\u0966" <= ch <= "\u096f" for ch in raw_str)
 
 
+def _extract_labeled_ifsc(text: str) -> str | None:
+    """Extract an Indian 11-char IFSC (AAAA0XXXXXX) from a labeled IFSC line or strict pattern.
+
+    General rule only:
+    - Collapse whitespace accidentally inserted by OCR inside the 11-char token.
+    - Normalize position-5 'O' (capital letter O) to mandatory '0'.
+    - NEVER guess missing characters or alter bank prefix letters.
+    """
+    m = re.search(r"\b([A-Z]{4}0[A-Z0-9]{6})\b", text)
+    if m:
+        return m.group(1)
+    m = re.search(r"(?:IFSC|आयएफएससी)(?:\s*CODE)?\s*[:\-]?\s*([A-Z]{4}\s*[0O]\s*[A-Z0-9](?:\s*[A-Z0-9]){5})(?![A-Z0-9])", text, re.I)
+    if m:
+        cand = re.sub(r"\s+", "", m.group(1)).upper()
+        if len(cand) == 11 and cand[:4].isalpha() and cand[4] in ("0", "O") and cand[5:].isalnum():
+            return cand[:4] + "0" + cand[5:]
+    return None
+
+
 def _apply_eng_code_fields(ex: "ExtractedInvoice", raw_primary_text: str, eng_text: str) -> None:
     """Safely fill/repair ASCII code fields from the separate eng-only OCR pass.
 
     Hard rules:
     - Never overwrite a primary value that already came from Devanagari digits.
     - Never touch supplier_name, invoice_date, items, subtotal, tax, or total_amount.
+    - Never guess an IFSC or PO.
     """
     if not eng_text or not eng_text.strip():
         return
@@ -151,38 +185,37 @@ def _apply_eng_code_fields(ex: "ExtractedInvoice", raw_primary_text: str, eng_te
         m = re.search(r"\b(INV[-/][A-Za-z0-9\-/]+)\b", eng_text, re.I)
         if m:
             ex.invoice_number = m.group(1)
-    # Bank IFSC: fill only if primary missed it
+    # Bank IFSC: fill only if primary missed it (uses strict _extract_labeled_ifsc)
     if not ex.bank_ifsc:
-        m = re.search(r"(?:IFSC)\s*[:\-]?\s*([A-Z]{4}[0O][A-Z0-9]{6})\b", eng_text, re.I)
-        if m:
-            raw = m.group(1).upper()
-            ex.bank_ifsc = raw[:4] + "0" + raw[5:]
+        ifsc_eng = _extract_labeled_ifsc(eng_text)
+        if ifsc_eng:
+            ex.bank_ifsc = ifsc_eng
     # UPI ID: fill only if primary missed it (dots after '@' rejected as emails)
     if not ex.upi_id:
         u = extract_upi_id(eng_text)
         if u:
             ex.upi_id = u
-    # PO number: NEVER overwrite Devanagari digits with garbled eng-only digits (e.g. PO-2008)
+    # PO number: NEVER overwrite Devanagari digits with garbled eng-only digits
     raw_po_m = re.search(
         r"(?:Purchase\s*Order\s*(?:No\.?|#)?|PO\s*(?:No\.?|#)|खरेदी\s*ऑर्डर\s*(?:क्र\.?|क्रमांक|नंबर|नं\.?)?|क्रय\s*आदेश\s*(?:क्र\.?|क्रमांक|नंबर|नं\.?)?|ऑर्डर\s*(?:क्र\.?|क्रमांक|नंबर|नं\.?)?)\s*[:#\-\.]?\s*([^\s\n]+)",
         raw_primary_text, re.I,
     )
     raw_po_val = raw_po_m.group(1).strip() if raw_po_m else ""
     primary_has_dev_digits = _has_devanagari_digits(raw_po_val)
-    eng_saw_po_prefix = bool(re.search(r"\bPO[-/][A-Za-z0-9]+", eng_text, re.I))
+    eng_po_prefix_m = re.search(r"\b(PO[-/](?:[A-Z]{1,6}[-/])?)[A-Za-z0-9]+", eng_text, re.I)
 
     if ex.po_number and ex.po_number.upper().startswith("PO-"):
         return  # primary already got a clean PO- code
     if ex.po_number and primary_has_dev_digits:
-        # Primary read the Devanagari digits cleanly (e.g. '70-१००१' -> '70-1001'),
-        # while eng-only confirms the Latin prefix on that invoice is 'PO-'.
-        # Keep the PRIMARY digits strictly untouched; only repair the Latin 'PO-' prefix!
+        # Primary read the Devanagari digits cleanly (e.g. '70-१००१' -> '70-1001',
+        # or '70-AB-१०१' -> '70-AB-101'); eng-only confirms the Latin prefix ('PO-' or 'PO-AB-').
+        # Keep the PRIMARY normalized digits strictly untouched!
         dm = re.search(r"[-/](\d{2,8})$", ex.po_number)
-        if dm and eng_saw_po_prefix:
-            ex.po_number = f"PO-{dm.group(1)}"
+        if dm and eng_po_prefix_m:
+            ex.po_number = f"{eng_po_prefix_m.group(1).upper()}{dm.group(1)}"
         return
     if not ex.po_number and not primary_has_dev_digits:
-        em = re.search(r"\b(PO[-/]\d{2,8})\b", eng_text, re.I)
+        em = re.search(r"\b(PO[-/](?:[A-Z]{1,6}[-/])?\d{2,8})\b", eng_text, re.I)
         if em:
             ex.po_number = em.group(1).upper()
 
@@ -399,15 +432,7 @@ def extract_invoice(
     )
     if m:
         ex.bank_account = re.sub(r"\D", "", m.group(1))
-    m = re.search(r"\b([A-Z]{4}0[A-Z0-9]{6})\b", text)
-    if m:
-        ex.bank_ifsc = m.group(1)
-    else:
-        # OCR often reads mandatory '0' at position 5 of an IFSC code as capital 'O'
-        m = re.search(r"(?:IFSC|आयएफएससी)\s*[:\-]?\s*([A-Z]{4}[0O][A-Z0-9]{6})\b", text, re.I)
-        if m:
-            raw_ifsc = m.group(1).upper()
-            ex.bank_ifsc = raw_ifsc[:4] + "0" + raw_ifsc[5:]
+    ex.bank_ifsc = _extract_labeled_ifsc(text)
     m = re.search(r"(?:Bank|बैंक|बँक)\s*[:\-]\s*(.+)", text, re.I)
     if m:
         ex.bank_name = m.group(1).strip()
