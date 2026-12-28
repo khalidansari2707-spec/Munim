@@ -72,12 +72,12 @@ export function PaymentsPage() {
       <div className="mt-2 space-y-2">
         {pending.data?.map((p: any) => (
           <Row key={p.id} p={p} buttons={(p: any) => {
-            const blocked = p.invoice_status === "blocked" || p.invoice_status === "on_hold";
+            const blocked = p.invoice_status === "blocked";
             return (<>
               <button
                 className="btn-primary !py-1.5 disabled:opacity-40"
                 disabled={blocked}
-                title={blocked ? "Resolve HOLD/BLOCKED checks on invoice before approving" : ""}
+                title={blocked ? "Cannot approve a BLOCKED invoice (duplicate / blocked supplier / receipt-only)" : "Approve payment"}
                 onClick={() => act(p.id, "approve")}
               >✅ {t("approve")}</button>
               <button className="rounded-xl bg-amber-500 px-3 py-1.5 font-medium" onClick={() => act(p.id, "hold")}>⏸️ {t("hold")}</button>
@@ -131,6 +131,14 @@ export function PaymentsPage() {
                   <div className="flex justify-between"><span className="text-slate-500">Invoice</span><strong>{checkout.invoice_number || checkout.invoice_id.slice(0, 8)}</strong></div>
                   <div className="flex justify-between"><span className="text-slate-500">Amount</span><strong className="text-lg text-emerald-700">{inr(checkout.amount)}</strong></div>
                   <div className="flex justify-between"><span className="text-slate-500">Mode</span><strong className="text-amber-700">UPI Sandbox (Simulated)</strong></div>
+                  {checkout.destination && (
+                    <div className={`mt-2 rounded-lg border p-2.5 text-xs ${checkout.destination.source === "invoice_new" ? "border-red-300 bg-red-50 text-red-900" : "border-emerald-300 bg-emerald-50 text-emerald-900"}`}>
+                      <div className="font-bold">Paying to: {checkout.destination.label}</div>
+                      <div className="mt-0.5 font-mono">
+                        Acct: {checkout.destination.account_number_masked || "—"} · IFSC: {checkout.destination.ifsc || "—"} · UPI: {checkout.destination.upi_id || "—"}
+                      </div>
+                    </div>
+                  )}
                   <div className="flex justify-between"><span className="text-slate-500">Gateway Ref</span><span className="font-mono text-xs">TEST-UPI-SANDBOX</span></div>
                 </div>
                 <div className="mt-5 flex gap-2">

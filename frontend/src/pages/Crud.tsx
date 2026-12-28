@@ -76,30 +76,60 @@ export function PurchaseOrdersPage() {
   const qc = useQueryClient();
   const suppliers = useQuery({ queryKey: ["suppliers"], queryFn: api.suppliers });
   const pos = useQuery({ queryKey: ["pos"], queryFn: api.purchaseOrders });
-  const [f, setF] = useState({ supplier_id: "", description: "", quantity: 1, unit_price: 0 });
-  const autoTotal = Number(f.quantity || 0) * Number(f.unit_price || 0);
+  const [supplierId, setSupplierId] = useState("");
+  const [items, setItems] = useState([{ description: "", quantity: 1, unit_price: 0 }]);
+  const autoTotal = items.reduce((sum, it) => sum + Number(it.quantity || 0) * Number(it.unit_price || 0), 0);
+  const updateItem = (idx: number, patch: Partial<{ description: string; quantity: number; unit_price: number }>) =>
+    setItems((prev) => prev.map((it, i) => (i === idx ? { ...it, ...patch } : it)));
   const createM = useMutation({
     mutationFn: () => api.createPO({
-      supplier_id: f.supplier_id,
-      items: [{ description: f.description, quantity: Number(f.quantity), unit_price: Number(f.unit_price), tax_rate: 0 }],
+      supplier_id: supplierId,
+      items: items.map((it) => ({ description: it.description, quantity: Number(it.quantity), unit_price: Number(it.unit_price), tax_rate: 0 })),
     }),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["pos"] }); setF({ supplier_id: f.supplier_id, description: "", quantity: 1, unit_price: 0 }); },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: ["pos"] }); setItems([{ description: "", quantity: 1, unit_price: 0 }]); },
   });
   const supName = (sid: string) => suppliers.data?.find((s: any) => s.id === sid)?.name || "Supplier";
 
   return (
     <main className="mx-auto max-w-6xl p-4">
       <h1 className="text-2xl font-bold">Orders (Optional)</h1>
-      <p className="mt-1 text-sm text-slate-500">Add what you ordered — no PO number needed. Invoices are matched automatically against open orders; paid orders close automatically.</p>
-      <form className="mt-4 grid gap-2 rounded-xl bg-white p-5 shadow sm:grid-cols-6" onSubmit={(e: FormEvent) => { e.preventDefault(); createM.mutate(); }}>
-        <label className="sm:col-span-2">{t("supplier")}<select className={inp} required value={f.supplier_id} onChange={(e) => setF({ ...f, supplier_id: e.target.value })}>
-          <option value="">—</option>{suppliers.data?.map((s: any) => <option key={s.id} value={s.id}>{s.name}</option>)}</select></label>
-        <label className="sm:col-span-2">{t("item")}<input className={inp} required value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} /></label>
-        <label>{t("qty")}<input className={inp} type="number" min={1} value={f.quantity} onChange={(e) => setF({ ...f, quantity: Number(e.target.value) })} /></label>
-        <label>{t("unit_price")} (₹)<input className={inp} type="number" min={0} step="0.01" value={f.unit_price} onChange={(e) => setF({ ...f, unit_price: Number(e.target.value) })} /></label>
-        <div className="flex items-center justify-between sm:col-span-6">
-          <span className="text-sm text-slate-600">Auto total: <strong className="text-lg text-emerald-700">{inr(autoTotal)}</strong></span>
-          <button className={btn} disabled={createM.isPending}>Save Order</button>
+      <p className="mt-1 text-sm text-slate-500">Add one or more items — no PO number needed. Invoices are matched automatically against open orders; paid orders close automatically.</p>
+      <form className="mt-4 space-y-3 rounded-xl bg-white p-5 shadow" onSubmit={(e: FormEvent) => { e.preventDefault(); createM.mutate(); }}>
+        <label className="block max-w-sm">{t("supplier")}
+          <select className={inp} required value={supplierId} onChange={(e) => setSupplierId(e.target.value)}>
+            <option value="">—</option>{suppliers.data?.map((s: any) => <option key={s.id} value={s.id}>{s.name}</option>)}
+          </select>
+        </label>
+        <div className="space-y-2">
+          {items.map((it, idx) => (
+            <div key={idx} className="grid gap-2 sm:grid-cols-12">
+              <label className="sm:col-span-5">{t("item")}
+                <input className={inp} required value={it.description} onChange={(e) => updateItem(idx, { description: e.target.value })} />
+              </label>
+              <label className="sm:col-span-2">{t("qty")}
+                <input className={inp} type="number" min={1} value={it.quantity} onChange={(e) => updateItem(idx, { quantity: Number(e.target.value) })} />
+              </label>
+              <label className="sm:col-span-3">{t("unit_price")} (₹)
+                <input className={inp} type="number" min={0} step="0.01" value={it.unit_price} onChange={(e) => updateItem(idx, { unit_price: Number(e.target.value) })} />
+              </label>
+              <div className="flex items-end justify-between gap-2 sm:col-span-2">
+                <span className="pb-1.5 text-sm font-semibold text-slate-700">{inr(Number(it.quantity || 0) * Number(it.unit_price || 0))}</span>
+                {items.length > 1 && (
+                  <button type="button" className="rounded border px-2 py-1 text-xs text-red-700" onClick={() => setItems((prev) => prev.filter((_, i) => i !== idx))}>✕</button>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+          <button type="button" className="rounded-lg border px-3 py-1.5 text-sm font-medium hover:bg-slate-50"
+            onClick={() => setItems((prev) => [...prev, { description: "", quantity: 1, unit_price: 0 }])}>
+            + Add item
+          </button>
+          <div className="flex items-center gap-4">
+            <span className="text-sm text-slate-600">Auto total: <strong className="text-lg text-emerald-700">{inr(autoTotal)}</strong></span>
+            <button className={btn} disabled={createM.isPending}>Save Order</button>
+          </div>
         </div>
       </form>
       <div className="mt-4 space-y-2">

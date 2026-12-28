@@ -364,9 +364,18 @@ def verify_invoice(db: Session, invoice: Invoice) -> dict:
                                            f"Invoice fully matches 1 open order for '{supplier.name}' (₹{matched_po.expected_total:,.2f}).",
                                            {"po_number": matched_po.po_number}))
             elif len(full_matches) > 1:
+                match_list = []
+                for o in full_matches:
+                    o_items = db.scalars(select(POItem).where(POItem.po_id == o.id)).all()
+                    match_list.append({
+                        "id": o.id,
+                        "expected_total": o.expected_total,
+                        "issue_date": str(o.issue_date) if o.issue_date else None,
+                        "items": [{"description": i.description, "quantity": i.quantity, "unit_price": i.unit_price, "line_total": i.line_total} for i in o_items],
+                    })
                 results.append(CheckResult("po_match", "warning", "high",
-                                           f"{len(full_matches)} open orders match this invoice for '{supplier.name}'. Please review and Approve or Reject.",
-                                           {"matching_order_count": len(full_matches)}))
+                                           f"{len(full_matches)} open orders match this invoice for '{supplier.name}'. Choose which order to close and Approve, or Reject.",
+                                           {"matching_order_count": len(full_matches), "matching_orders": match_list}))
                 decisions.append("HOLD")
             else:
                 # 0 exact matches: show expected vs invoice values from the fewest-diff open order (never auto-match!)

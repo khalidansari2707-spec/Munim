@@ -156,3 +156,102 @@ def test_changed_bank_requires_supplier_call_confirmation(client, registered):
     assert ok.status_code == 200
     aud = client.get("/audit", headers=hdr).json()
     assert any("confirmed supplier call" in a["message"].lower() for a in aud)
+
+
+def test_multi_item_order_and_hold_mismatch_can_be_approved_and_paid(client, registered):
+    hdr = {"Authorization": f"Bearer {registered['access_token']}"}
+    s = client.post("/suppliers", headers=hdr, json={
+        "name": "Pacific Wholesale Foods", "gstin": "27AAKCP5678A1Z2", "phone": "9812345670",
+        "account_number": "123456789012", "ifsc": "SBIN0123456", "upi_id": "pacific@okaxis",
+    }).json()
+    _backdate_bank(s["id"])
+    client.post(f"/suppliers/{s['id']}/verify", headers=hdr)
+    # 1. One order with MULTIPLE items
+    order = client.post("/purchase-orders", headers=hdr, json={
+        "supplier_id": s["id"],
+        "items": [
+            {"description": "Sugar 1kg", "quantity": 10, "unit_price": 50, "tax_rate": 0},
+            {"description": "Atta 10kg bag", "quantity": 2, "unit_price": 500, "tax_rate": 0},
+        ],
+    }).json()
+    assert order["expected_total"] == 1500.0
+    client.put("/budgets/weekly", headers=hdr, json={"limit_amount": 50000, "is_hard_limit": True, "allow_override": False})
+
+    # 2. Invoice has amount mismatch (Sugar @ 60 instead of 50 -> total 1600) -> HOLD
+    txt = f"""From: Pacific Wholesale Foods
+GSTIN: 27AAKCP5678A1Z2
+Invoice No: INV-HOLD-PAY1
+Date: {date.today().strftime('%d-%m-%Y')}
+Sugar 1kg | 10 | 60.00 | 600.00
+Atta 10kg bag | 2 | 500.00 | 1000.00
+Subtotal: 1600.00
+Total: 1600.00
+Account Number: 123456789012
+IFSC: SBIN0123456
+UPI ID: pacific@okaxis
+"""
+    up = client.post("/invoices/upload", headers=hdr, files={"file": ("hold_pay.txt", txt.encode(), "text/plain")}).json()
+    v = client.post(f"/invoices/{up['id']}/verify", headers=hdr).json()
+    assert v["decision"] == "HOLD"
+
+    pid = client.get(f"/payments?invoice_id={up['id']}", headers=hdr).json()[0]["id"]
+    # Owner explicitly approves the HOLD invoice and pays in sandbox
+    dec = client.post(f"/payments/{pid}/decision", headers=hdr, json={"action": "approve", "reason": "Accepted rate"})
+    assert dec.status_code == 200, dec.text
+    sim = client.post(f"/payments/{pid}/simulate", headers=hdr)
+    assert sim.status_code == 200, sim.text
+    assert sim.json()["transaction"]["destination"]["source"] == "saved_verified"
+
+
+def test_changed_bank_destination_shown_and_logged_and_order_choice_closes_only_chosen(client, registered):
+    hdr = {"Authorization": f"Bearer {registered['access_token']}"}
+    s = client.post("/suppliers", headers=hdr, json={
+        "name": "Pacific Wholesale Foods", "gstin": "27AAKCP5678A1Z2", "phone": "9812345670",
+        "account_number": "123456789012", "ifsc": "SBIN0123456", "upi_id": "pacific@okaxis",
+    }).json()
+    _backdate_bank(s["id"])
+    client.post(f"/suppliers/{s['id']}/verify", headers=hdr)
+    o1 = client.post("/purchase-orders", headers=hdr, json={
+        "supplier_id": s["id"],
+        "items": [{"description": "Sugar 1kg", "quantity": 10, "unit_price": 50, "tax_rate": 0}],
+    }).json()
+    o2 = client.post("/purchase-orders", headers=hdr, json={
+        "supplier_id": s["id"],
+        "items": [{"description": "Sugar 1kg", "quantity": 10, "unit_price": 50, "tax_rate": 0}],
+    }).json()
+    client.put("/budgets/weekly", headers=hdr, json={"limit_amount": 50000, "is_hard_limit": True, "allow_override": False})
+
+    # Changed bank + UPI + 2 matching open orders
+    up = client.post("/invoices/upload", headers=hdr,
+                     files={"file": ("chg_dest.txt", _inv_no_po("INV-DEST-1", "Sugar 1kg | 10 | 50.00 | 500.00", 500.0,
+                                                                 acct="999888777666", ifsc="HDFC0009999", upi="newupi@okhdfcbank").encode(), "text/plain")}).json()
+    v = client.post(f"/invoices/{up['id']}/verify", headers=hdr).json()
+    assert v["decision"] == "HOLD"
+    po_check = [c for c in v["checks"] if c["name"] == "po_match"][0]
+    assert len(po_check["details"]["matching_orders"]) == 2
+
+    pid = client.get(f"/payments?invoice_id={up['id']}", headers=hdr).json()[0]["id"]
+    # Owner chooses order o2 AND explicitly selects invoice_new destination after supplier call
+    dec = client.post(f"/payments/{pid}/decision", headers=hdr, json={
+        "action": "approve",
+        "reason": "Called supplier",
+        "confirmed_supplier_call": True,
+        "pay_destination": "invoice_new",
+        "order_id": o2["id"],
+    })
+    assert dec.status_code == 200, dec.text
+    assert dec.json()["destination"]["source"] == "invoice_new"
+    assert dec.json()["destination"]["upi_id"] == "newupi@okhdfcbank"
+
+    sim = client.post(f"/payments/{pid}/simulate", headers=hdr)
+    assert sim.status_code == 200, sim.text
+    assert sim.json()["transaction"]["destination"]["source"] == "invoice_new"
+
+    # Audit log explicitly records the paid destination
+    aud = client.get("/audit", headers=hdr).json()
+    assert any("newupi@okhdfcbank" in a["message"] and "new account/upi from invoice" in a["message"].lower() for a in aud)
+
+    # ONLY chosen order o2 is closed; o1 remains open!
+    pos = {p["id"]: p["status"] for p in client.get("/purchase-orders", headers=hdr).json()}
+    assert pos[o2["id"]] == "closed"
+    assert pos[o1["id"]] == "open"

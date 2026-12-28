@@ -33,14 +33,47 @@ def _own_payment(db, pid, biz):
     return p
 
 
+def _destination_info(db: Session, inv: Invoice, p: Payment | None = None) -> dict:
+    """Resolve the exact destination account/UPI being paid (never guess or hide)."""
+    dest_choice = "saved_verified"
+    if p:
+        appr = db.scalar(select(Approval).where(Approval.payment_id == p.id, Approval.action == "approve")
+                         .order_by(Approval.created_at.desc()))
+        if appr and (appr.risk_snapshot or {}).get("pay_destination") == "invoice_new":
+            dest_choice = "invoice_new"
+    bank_inv = inv.bank_details_on_invoice or {}
+    if dest_choice == "invoice_new":
+        acct = "".join(c for c in (bank_inv.get("account_number") or "") if c.isdigit())
+        return {
+            "source": "invoice_new",
+            "label": "NEW account/UPI from invoice (owner confirmed call)",
+            "account_number_masked": ("****" + acct[-4:]) if len(acct) >= 4 else (acct or None),
+            "ifsc": bank_inv.get("ifsc"),
+            "upi_id": (bank_inv.get("upi_id") or "").strip().lower() or None,
+        }
+    active = None
+    if inv.supplier_id:
+        active = db.scalar(select(SupplierBankAccount).where(
+            SupplierBankAccount.supplier_id == inv.supplier_id, SupplierBankAccount.is_active.is_(True)))
+    return {
+        "source": "saved_verified",
+        "label": "SAVED verified supplier account/UPI",
+        "account_number_masked": active.account_number_masked if active else None,
+        "ifsc": active.ifsc if active else None,
+        "upi_id": (active.upi_id or "").strip().lower() or None if active else None,
+    }
+
+
 def _out(db, p: Payment):
     inv = db.get(Invoice, p.invoice_id)
+    dest = _destination_info(db, inv, p) if inv else None
     return {"id": p.id, "invoice_id": p.invoice_id, "invoice_number": inv.invoice_number if inv else None,
             "amount": p.amount, "status": p.status, "decision_note": p.decision_note,
             "decided_by": p.decided_by, "decided_at": p.decided_at.isoformat() if p.decided_at else None,
             "override_budget": p.override_budget,
             "supplier_id": inv.supplier_id if inv else None,
-            "invoice_status": inv.status if inv else None}
+            "invoice_status": inv.status if inv else None,
+            "destination": dest}
 
 
 def _bank_snapshot(db, inv: Invoice) -> dict:
@@ -109,6 +142,12 @@ def decide(pid: str, body: DecisionIn, user: User = Depends(get_current_user), d
                 422,
                 "Changed or unverified bank/UPI details require confirming that you called the supplier on their saved phone number before approving.",
             )
+        if body.order_id:
+            from app.models.business import PurchaseOrder
+            chosen_po = db.get(PurchaseOrder, body.order_id)
+            if not chosen_po or chosen_po.business_id != user.business_id or chosen_po.status != "open":
+                raise HTTPException(422, "Selected order is invalid or already closed.")
+            inv.po_id = chosen_po.id
         owner_corrected = bool((inv.raw_extracted_json or {}).get("owner_corrected"))
         if any(c.check_name == "extraction" and c.status == "failed" for c in checks):
             raise HTTPException(403, "Cannot approve invoice with missing required fields. Correct the invoice fields and re-verify first.")
@@ -127,13 +166,22 @@ def decide(pid: str, body: DecisionIn, user: User = Depends(get_current_user), d
     else:
         p.status = "held"; inv.status = "on_hold"
     p.decided_by, p.decided_at, p.decision_note = user.id, utcnow(), body.reason
+    chosen_dest = body.pay_destination if (body.confirmed_supplier_call or body.pay_destination == "saved_verified") else "saved_verified"
     db.add(Approval(id=new_uuid(), payment_id=p.id, action=body.action, actor_id=user.id,
-                    reason=body.reason, risk_snapshot={**_bank_snapshot(db, inv), "confirmed_supplier_call": body.confirmed_supplier_call}))
+                    reason=body.reason, risk_snapshot={
+                        **_bank_snapshot(db, inv),
+                        "confirmed_supplier_call": body.confirmed_supplier_call,
+                        "pay_destination": chosen_dest,
+                        "chosen_order_id": body.order_id or inv.po_id,
+                    }))
     db.flush()
+    dest = _destination_info(db, inv, p)
     call_note = " (owner confirmed supplier call)" if body.confirmed_supplier_call else ""
+    dest_note = f" Destination: {dest['label']} [acct={dest['account_number_masked'] or '-'}, ifsc={dest['ifsc'] or '-'}, upi={dest['upi_id'] or '-'}]."
     audit_engine.log(db, user.business_id, user.email, "payment.decided",
-                     f"Payment for invoice '{inv.invoice_number}' (₹{p.amount:,.2f}) {body.action}d by {user.full_name}{call_note}."
-                     + (f" Reason: {body.reason}" if body.reason else ""), "payment", p.id, {"action": body.action, "confirmed_supplier_call": body.confirmed_supplier_call})
+                     f"Payment for invoice '{inv.invoice_number}' (₹{p.amount:,.2f}) {body.action}d by {user.full_name}{call_note}.{dest_note}"
+                     + (f" Reason: {body.reason}" if body.reason else ""),
+                     "payment", p.id, {"action": body.action, "confirmed_supplier_call": body.confirmed_supplier_call, "destination": dest})
     db.commit()
     return _out(db, p)
 
@@ -171,8 +219,8 @@ def veriswap_gate(db: Session, user: User, p: Payment, inv: Invoice) -> tuple[bo
     if snap.get("registered_account_id") and now_snap.get("registered_account_id") \
             and snap["registered_account_id"] != now_snap["registered_account_id"]:
         return False, "Supplier bank account changed after approval. Re-verify before paying."
-    if snap.get("invoice_upi_id") and now_snap.get("registered_upi_id") \
-            and snap["invoice_upi_id"] != now_snap["registered_upi_id"]:
+    if snap.get("registered_upi_id") and now_snap.get("registered_upi_id") \
+            and snap["registered_upi_id"] != now_snap["registered_upi_id"]:
         return False, "Supplier UPI ID changed after approval. Re-verify before paying."
     bs = budget_status(db, user.business_id)
     if bs["configured"] and inv.total_amount > bs["remaining"] + 0.01 and not p.override_budget:
@@ -213,11 +261,12 @@ def simulate(pid: str, user: User = Depends(get_current_user), db: Session = Dep
         if po_obj:
             po_obj.status = "closed"
     db.flush()
+    dest = _destination_info(db, inv, p)
     audit_engine.log(db, user.business_id, "sandbox-engine", "payment.simulated",
-                     f"SANDBOX payment simulated for invoice '{inv.invoice_number}': ₹{p.amount:,.2f} ({txn_id}). No real money moved.",
-                     "payment", p.id, {"sandbox_txn_id": txn_id})
+                     f"SANDBOX payment simulated for invoice '{inv.invoice_number}': ₹{p.amount:,.2f} ({txn_id}) -> {dest['label']} [acct={dest['account_number_masked'] or '-'}, ifsc={dest['ifsc'] or '-'}, upi={dest['upi_id'] or '-'}]. No real money moved.",
+                     "payment", p.id, {"sandbox_txn_id": txn_id, "destination": dest})
     db.commit()
-    return {"transaction": {"id": txn.id, "sandbox_txn_id": txn_id, "status": txn.status, "amount": txn.amount},
+    return {"transaction": {"id": txn.id, "sandbox_txn_id": txn_id, "status": txn.status, "amount": txn.amount, "destination": dest},
             "payment": _out(db, p), "sandbox": True}
 
 

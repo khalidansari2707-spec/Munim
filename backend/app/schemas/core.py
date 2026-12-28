@@ -89,6 +89,8 @@ class DecisionIn(BaseModel):
     reason: str | None = None
     override_budget: bool = False
     confirmed_supplier_call: bool = False  # required when approving changed/unverified bank or UPI details
+    pay_destination: str = Field(default="saved_verified", pattern="^(saved_verified|invoice_new)$")
+    order_id: str | None = None  # owner picks which open order to close when multiple orders match
 
 
 class StaffIn(BaseModel):

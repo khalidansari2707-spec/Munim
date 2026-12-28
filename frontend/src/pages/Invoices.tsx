@@ -69,6 +69,8 @@ export function InvoiceDetail() {
   const [reason, setReason] = useState("");
   const [override, setOverride] = useState(false);
   const [confirmedCall, setConfirmedCall] = useState(false);
+  const [payDest, setPayDest] = useState<"saved_verified" | "invoice_new">("saved_verified");
+  const [chosenOrderId, setChosenOrderId] = useState("");
   const [msg, setMsg] = useState("");
   const [fields, setFields] = useState<any>(null);
   const [previewUrl, setPreviewUrl] = useState<string>("");
@@ -100,10 +102,16 @@ export function InvoiceDetail() {
         const r = await api.simulate(pay.id);
         setMsg(`${t("sandbox_paid")}: ${r.transaction.sandbox_txn_id} · ${inr(r.transaction.amount)}`);
       } else {
-        const r = await api.decide(pay.id, { action, reason, override_budget: override, confirmed_supplier_call: confirmedCall });
+        const r = await api.decide(pay.id, {
+          action, reason, override_budget: override,
+          confirmed_supplier_call: confirmedCall,
+          pay_destination: payDest,
+          order_id: chosenOrderId || undefined,
+        });
         setOverride(false);
         setConfirmedCall(false);
-        setMsg(`${t("payment_status")}: ${r.status}`);
+        setPayDest("saved_verified");
+        setMsg(`${t("payment_status")}: ${r.status}${r.destination ? ` → ${r.destination.label}` : ""}`);
       }
       invalidate();
     } catch (e: any) { setMsg("⛔ " + e.message); }
@@ -230,16 +238,36 @@ export function InvoiceDetail() {
             />
             {t("override_budget")}
           </label>
+          {d.checks?.find((c: any) => c.details?.matching_orders?.length > 1) && (
+            <div className="mt-2 rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-sm">
+              <div className="font-semibold text-amber-900">Multiple open orders match — choose which order to close:</div>
+              <div className="mt-1 space-y-1">
+                {d.checks.find((c: any) => c.details?.matching_orders?.length > 1).details.matching_orders.map((mo: any) => (
+                  <label key={mo.id} className="flex items-center gap-2 text-xs">
+                    <input type="radio" name="orderPick" checked={chosenOrderId === mo.id} onChange={() => setChosenOrderId(mo.id)} />
+                    <span>{mo.issue_date || "Open order"} · <strong>{inr(mo.expected_total)}</strong> ({mo.items?.map((i: any) => `${i.description} ×${i.quantity}`).join(", ")})</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+          )}
           {d.checks?.some((c: any) => (c.name === "bank" || c.name === "upi") && c.status === "failed") && (
-            <label className="mt-2 flex items-start gap-2 rounded-lg border border-red-300 bg-red-50 p-2.5 text-sm text-red-900">
-              <input
-                type="checkbox"
-                className="mt-1"
-                checked={confirmedCall}
-                onChange={(e) => setConfirmedCall(e.target.checked)}
-              />
-              <span>I called the supplier on their saved phone number and confirmed these new/unverified bank or UPI details.</span>
-            </label>
+            <div className="mt-2 space-y-2 rounded-lg border border-red-300 bg-red-50 p-2.5 text-sm text-red-900">
+              <label className="flex items-start gap-2">
+                <input type="checkbox" className="mt-1" checked={confirmedCall} onChange={(e) => setConfirmedCall(e.target.checked)} />
+                <span>I called the supplier on their saved phone number and confirmed these new/unverified bank or UPI details.</span>
+              </label>
+              <div className="flex flex-wrap gap-4 pl-6 text-xs font-medium">
+                <label className="flex items-center gap-1">
+                  <input type="radio" name="destPick" checked={payDest === "saved_verified"} onChange={() => setPayDest("saved_verified")} />
+                  Pay SAVED verified account/UPI (default)
+                </label>
+                <label className="flex items-center gap-1">
+                  <input type="radio" name="destPick" checked={payDest === "invoice_new"} onChange={() => setPayDest("invoice_new")} />
+                  Pay NEW invoice account/UPI
+                </label>
+              </div>
+            </div>
           )}
           <div className="mt-3 flex flex-wrap gap-2">
             <button className="btn-primary" onClick={() => decide("approve")}>✅ {t("approve")}</button>
