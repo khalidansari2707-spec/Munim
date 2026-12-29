@@ -115,12 +115,31 @@ def get_payment(pid: str, user: User = Depends(get_current_user), db: Session = 
 
 @router.get("/transactions")
 def list_transactions(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    rows = db.scalars(select(Transaction).join(Payment, Transaction.payment_id == Payment.id)
-                      .where(Payment.business_id == user.business_id)
-                      .order_by(Transaction.simulated_at.desc())).all()
-    return [{"id": t.id, "payment_id": t.payment_id, "sandbox_txn_id": t.sandbox_txn_id,
-             "status": t.status, "amount": t.amount,
-             "simulated_at": t.simulated_at.isoformat() if t.simulated_at else None} for t in rows]
+    rows = db.execute(
+        select(Transaction, Payment)
+        .join(Payment, Transaction.payment_id == Payment.id)
+        .where(Payment.business_id == user.business_id)
+        .order_by(Transaction.simulated_at.desc())
+    ).all()
+    out = []
+    for t, p in rows:
+        inv = db.get(Invoice, p.invoice_id)
+        sup = db.get(Supplier, inv.supplier_id) if (inv and inv.supplier_id) else None
+        dest = _destination_info(db, inv, p) if inv else None
+        out.append({
+            "id": t.id,
+            "payment_id": t.payment_id,
+            "invoice_id": p.invoice_id,
+            "invoice_number": inv.invoice_number if inv else None,
+            "supplier_name": sup.name if sup else (inv.supplier_name_raw if inv else None),
+            "sandbox_txn_id": t.sandbox_txn_id,
+            "status": t.status,
+            "amount": t.amount,
+            "simulated_at": t.simulated_at.isoformat() if t.simulated_at else None,
+            "destination": dest,
+            "auto_paid": t.sandbox_txn_id.startswith("SBX-AUTO-"),
+        })
+    return out
 
 
 @router.post("/payments/{pid}/decision")
@@ -331,4 +350,18 @@ def maybe_auto_pay_sandbox(db: Session, biz, inv: Invoice, ver_result: dict) -> 
     audit_engine.log(db, biz.id, "auto-pay-rule", "payment.auto_simulated",
                      f"SANDBOX auto-payment executed for clean invoice '{inv.invoice_number}': ₹{p.amount:,.2f} ({txn_id}). TEST MODE only; no real money moved.",
                      "payment", p.id, {"sandbox_txn_id": txn_id, "auto_pay_limit": limit})
-    return {"id": txn.id, "sandbox_txn_id": txn_id, "status": txn.status, "amount": txn.amount}
+    sup = db.get(Supplier, inv.supplier_id) if inv.supplier_id else None
+    dest = _destination_info(db, inv, p)
+    return {
+        "id": txn.id,
+        "payment_id": p.id,
+        "invoice_id": inv.id,
+        "invoice_number": inv.invoice_number,
+        "supplier_name": sup.name if sup else inv.supplier_name_raw,
+        "sandbox_txn_id": txn_id,
+        "status": txn.status,
+        "amount": txn.amount,
+        "simulated_at": now.isoformat(),
+        "destination": dest,
+        "auto_paid": True,
+    }

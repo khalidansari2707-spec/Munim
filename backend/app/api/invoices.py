@@ -200,7 +200,13 @@ def verify(iid: str, user: User = Depends(get_current_user), db: Session = Depen
                      f"Invoice '{inv.invoice_number}': {final_decision} (risk {result['risk_level']}).",
                      "invoice", inv.id, {"decision": final_decision, "risk": result["risk_level"]})
     db.commit()
+    pay_row = db.scalar(select(Payment).where(
+        Payment.invoice_id == inv.id,
+        Payment.status.in_(["pending_approval", "approved", "simulated_success"]),
+    ).order_by(Payment.created_at.desc()))
     out = {"invoice": _invoice_out(db, inv), **result, "decision": final_decision}
+    if pay_row:
+        out["payment_id"] = pay_row.id
     if auto_txn:
         out["auto_paid"] = True
         out["transaction"] = auto_txn

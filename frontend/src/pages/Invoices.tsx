@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -61,8 +61,10 @@ export function InvoiceList() {
 
 export function InvoiceDetail() {
   const { t } = useTranslation();
+  const nav = useNavigate();
   const { id = "" } = useParams();
   const qc = useQueryClient();
+  const redirectTimer = useRef<number | null>(null);
   const inv = useQuery({ queryKey: ["invoice", id], queryFn: () => api.invoice(id) });
   const payments = useQuery({ queryKey: ["payments", id], queryFn: () => api.paymentsForInvoice(id) });
   const budget = useQuery({ queryKey: ["budget"], queryFn: api.budgetStatus });
@@ -72,10 +74,17 @@ export function InvoiceDetail() {
   const [payDest, setPayDest] = useState<"saved_verified" | "invoice_new">("saved_verified");
   const [chosenOrderId, setChosenOrderId] = useState("");
   const [msg, setMsg] = useState("");
+  const [allPassedBanner, setAllPassedBanner] = useState<"autopay" | "approval" | null>(null);
   const [fields, setFields] = useState<any>(null);
   const [previewUrl, setPreviewUrl] = useState<string>("");
   const [previewKind, setPreviewKind] = useState<string>("");
   const [verifyResult, setVerifyResult] = useState<any>(null);
+
+  useEffect(() => {
+    return () => {
+      if (redirectTimer.current !== null) window.clearTimeout(redirectTimer.current);
+    };
+  }, []);
 
   useEffect(() => {
     let url = "";
@@ -89,8 +98,41 @@ export function InvoiceDetail() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id]);
 
-  const invalidate = () => ["invoice", "invoices", "payments", "pending", "budget", "summary", "alerts"].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
-  const verifyM = useMutation({ mutationFn: () => api.verifyInvoice(id), onSuccess: (r) => { setVerifyResult(r); setMsg(`${t("decision")}: ${r.decision} · ${t("risk")}: ${r.risk_level}`); invalidate(); } });
+  const invalidate = () => ["invoice", "invoices", "payments", "pending", "budget", "summary", "alerts", "txns"].forEach((k) => qc.invalidateQueries({ queryKey: [k] }));
+  const verifyM = useMutation({
+    mutationFn: () => api.verifyInvoice(id),
+    onSuccess: (r) => {
+      setVerifyResult(r);
+      setAllPassedBanner(null);
+      setMsg(`${t("decision")}: ${r.decision} · ${t("risk")}: ${r.risk_level}`);
+      invalidate();
+
+      if (redirectTimer.current !== null) {
+        window.clearTimeout(redirectTimer.current);
+        redirectTimer.current = null;
+      }
+
+      const allChecksPassed =
+        Array.isArray(r.checks) &&
+        r.checks.length > 0 &&
+        r.checks.every((c: any) => c.status === "passed");
+
+      if (r.decision === "AUTO_APPROVED" && r.transaction?.sandbox_txn_id) {
+        setAllPassedBanner("autopay");
+        const qs = new URLSearchParams({ autopay: r.transaction.sandbox_txn_id });
+        if (r.payment_id) qs.set("payment", r.payment_id);
+        redirectTimer.current = window.setTimeout(() => {
+          nav(`/payments?${qs.toString()}`, { state: { autopayTxn: r.transaction } });
+        }, 1500);
+      } else if (r.decision === "PENDING_OWNER_APPROVAL" && allChecksPassed && r.payment_id) {
+        setAllPassedBanner("approval");
+        redirectTimer.current = window.setTimeout(() => {
+          nav(`/payments?highlight=${encodeURIComponent(r.payment_id)}`);
+        }, 1200);
+      }
+      // If any check fails or warns (HOLD/BLOCKED/REVIEW), stay on this page — no redirect!
+    },
+  });
 
   const pay = payments.data?.find((p: any) => !["rejected"].includes(p.status)) ?? payments.data?.[0];
 
@@ -139,6 +181,14 @@ export function InvoiceDetail() {
         <span className={`rounded-full px-3 py-1 text-sm font-bold ${risk === "CRITICAL" ? "bg-red-600 text-white" : risk === "HIGH" ? "bg-amber-500" : risk === "MEDIUM" ? "bg-yellow-200" : "bg-emerald-100 text-emerald-900"}`}>{t("risk")}: {risk}</span>
         {pay && <span className="rounded-full bg-slate-800 px-3 py-1 text-sm text-white">{t("payment_status")}: {pay.status}</span>}
       </div>
+      {allPassedBanner && (
+        <div role="status" className="mt-3 rounded-xl border-2 border-emerald-500 bg-emerald-100 p-4 text-center shadow">
+          <div className="text-lg font-extrabold text-emerald-950">✅ {t("all_checks_passed")}</div>
+          <div className="mt-0.5 text-sm font-medium text-emerald-800">
+            {allPassedBanner === "autopay" ? t("redirecting_autopay") : t("redirecting_approval")}
+          </div>
+        </div>
+      )}
       {msg && <p role="status" className="mt-3 rounded-xl bg-emerald-50 p-3 font-medium">{msg}</p>}
       {verifyResult && <p className="mt-2 rounded-xl bg-blue-50 p-3">🎯 {t("decision")}: <strong>{verifyResult.decision}</strong> · {t("risk")}: <strong>{verifyResult.risk_level}</strong></p>}
 

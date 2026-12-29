@@ -76,7 +76,16 @@ def test_autopay_fires_for_clean_invoice_within_limit_and_idempotent(client, reg
     assert v["decision"] == "AUTO_APPROVED"
     assert v["risk_level"] == "LOW"
     assert v["auto_paid"] is True
-    assert v["transaction"]["sandbox_txn_id"].startswith("SBX-AUTO-")
+    assert v.get("payment_id")
+    txn_out = v["transaction"]
+    assert txn_out["sandbox_txn_id"].startswith("SBX-AUTO-")
+    assert txn_out["supplier_name"] == "Pacific Wholesale Foods"
+    assert txn_out["invoice_number"] == "INV-AP-1"
+    assert txn_out["amount"] == 5000.0
+    assert txn_out["auto_paid"] is True
+    assert txn_out["simulated_at"]
+    assert txn_out["destination"]["account_number_masked"] == "****9012"
+    assert txn_out["destination"]["upi_id"] == "pacific@okaxis"
     assert v["invoice"]["status"] == "paid_mock"
 
     # Re-verify does not create a second sandbox transaction or payment
@@ -85,6 +94,11 @@ def test_autopay_fires_for_clean_invoice_within_limit_and_idempotent(client, reg
     assert v2["decision"] == "PAID"
     txns = client.get("/transactions", headers=hdr).json()
     assert len(txns) == 1
+    assert txns[0]["auto_paid"] is True
+    assert txns[0]["supplier_name"] == "Pacific Wholesale Foods"
+    assert txns[0]["invoice_number"] == "INV-AP-1"
+    assert txns[0]["destination"]["account_number_masked"] == "****9012"
+    assert txns[0]["destination"]["upi_id"] == "pacific@okaxis"
 
     # Audit log contains auto-pay entry
     aud = client.get("/audit", headers=hdr).json()
@@ -99,6 +113,7 @@ def test_autopay_skips_invoice_above_per_payment_limit(client, registered):
     v = client.post(f"/invoices/{up['id']}/verify", headers=hdr).json()
     assert v["decision"] == "PENDING_OWNER_APPROVAL"
     assert v.get("auto_paid") is not True
+    assert v.get("payment_id")
     assert v["invoice"]["status"] == "pending_approval"
     assert client.get("/transactions", headers=hdr).json() == []
 

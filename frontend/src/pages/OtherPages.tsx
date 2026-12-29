@@ -1,13 +1,16 @@
-import { useRef, useState } from "react";
-import { Link } from "react-router-dom";
+import { useEffect, useRef, useState } from "react";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { api, apiBase, tokenStore } from "../api/client";
+import AutoPayReceiptModal, { type ReceiptTxn, formatIstTime } from "../components/AutoPayReceiptModal";
 import { inr, statusChip } from "./Dashboard";
 
 export function PaymentsPage() {
   const { t } = useTranslation();
   const qc = useQueryClient();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const location = useLocation();
   const pending = useQuery({ queryKey: ["pending"], queryFn: api.pendingPayments });
   const approved = useQuery({ queryKey: ["approvedPayments"], queryFn: () => api.payments({ status: "approved" }) });
   const txns = useQuery({ queryKey: ["txns"], queryFn: api.transactions });
@@ -15,7 +18,51 @@ export function PaymentsPage() {
   const [checkout, setCheckout] = useState<any>(null);
   const [paying, setPaying] = useState(false);
   const [receipt, setReceipt] = useState<any>(null);
+  const [receiptModalTxn, setReceiptModalTxn] = useState<ReceiptTxn | null>(null);
   const paidIds = new Set((txns.data ?? []).map((x: any) => x.payment_id));
+  const highlightId = searchParams.get("highlight") || "";
+  const autopayTxnId = searchParams.get("autopay") || "";
+  const autopayPaymentId = searchParams.get("payment") || "";
+  const highlightRef = useRef<HTMLDivElement | null>(null);
+  const openedAutopayRef = useRef<string>("");
+
+  // Auto-open strictly read-only Auto-Pay Receipt modal when redirected from Invoice verify
+  useEffect(() => {
+    const key = autopayTxnId || autopayPaymentId;
+    if (!key || openedAutopayRef.current === key) return;
+    const stateTxn = (location.state as any)?.autopayTxn as ReceiptTxn | undefined;
+    if (stateTxn && (!autopayTxnId || stateTxn.sandbox_txn_id === autopayTxnId)) {
+      openedAutopayRef.current = key;
+      setReceiptModalTxn(stateTxn);
+      return;
+    }
+    const found = (txns.data ?? []).find(
+      (x: any) =>
+        (autopayTxnId && x.sandbox_txn_id === autopayTxnId) ||
+        (autopayPaymentId && x.payment_id === autopayPaymentId)
+    );
+    if (found) {
+      openedAutopayRef.current = key;
+      setReceiptModalTxn(found);
+    }
+  }, [autopayTxnId, autopayPaymentId, location.state, txns.data]);
+
+  // Scroll highlighted payment row into view
+  useEffect(() => {
+    if (highlightId && highlightRef.current) {
+      highlightRef.current.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }, [highlightId, pending.data, approved.data]);
+
+  const closeReceiptModal = () => {
+    setReceiptModalTxn(null);
+    if (autopayTxnId || autopayPaymentId) {
+      const next = new URLSearchParams(searchParams);
+      next.delete("autopay");
+      next.delete("payment");
+      setSearchParams(next, { replace: true });
+    }
+  };
 
   const act = async (pid: string, action: string) => {
     setMsg("");
@@ -52,21 +99,37 @@ export function PaymentsPage() {
     }
   };
 
-  const Row = ({ p, buttons }: any) => (
-    <div className="card flex flex-wrap items-center justify-between gap-2 !p-4">
-      <span><Link className="font-semibold underline" to={`/invoices/${p.invoice_id}`}>{p.invoice_number || p.invoice_id.slice(0, 8)}</Link> · <strong>{inr(p.amount)}</strong>
-        <span className={`ml-2 rounded-full px-2 py-0.5 text-xs font-semibold ${statusChip(p.status)}`}>{p.status}</span>
-        {p.invoice_status && (p.invoice_status === "blocked" || p.invoice_status === "on_hold") && (
-          <span className="ml-2 rounded-full bg-red-100 px-2 py-0.5 text-xs font-semibold text-red-800">{p.invoice_status}</span>
-        )}
-      </span>
-      <span className="flex flex-wrap gap-2">{buttons(p)}</span>
-    </div>
-  );
+  const Row = ({ p, buttons }: any) => {
+    const isHighlighted = Boolean(highlightId && p.id === highlightId);
+    return (
+      <div
+        ref={isHighlighted ? highlightRef : undefined}
+        data-testid={isHighlighted ? "highlighted-payment" : undefined}
+        className={`card flex flex-wrap items-center justify-between gap-2 !p-4 transition ${
+          isHighlighted ? "ring-4 ring-emerald-400 bg-emerald-50/70" : ""
+        }`}
+      >
+        <span className="flex flex-wrap items-center gap-1.5">
+          {isHighlighted && (
+            <span className="rounded-full bg-emerald-700 px-2 py-0.5 text-[11px] font-bold text-white">
+              ✅ {t("ready_for_approval")}
+            </span>
+          )}
+          <Link className="font-semibold underline" to={`/invoices/${p.invoice_id}`}>{p.invoice_number || p.invoice_id.slice(0, 8)}</Link>
+          <span>· <strong>{inr(p.amount)}</strong></span>
+          <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${statusChip(p.status)}`}>{p.status}</span>
+          {p.invoice_status && (p.invoice_status === "blocked" || p.invoice_status === "on_hold") && (
+            <span className="rounded-full bg-red-100 px-2 py-0.5 text-xs font-semibold text-red-800">{p.invoice_status}</span>
+          )}
+        </span>
+        <span className="flex flex-wrap gap-2">{buttons(p)}</span>
+      </div>
+    );
+  };
   return (
-    <main className="mx-auto max-w-7xl p-4">
+    <main className="mx-auto max-w-7xl p-3 sm:p-4">
       <div className="rounded-2xl bg-gradient-to-r from-amber-400 to-amber-500 p-3 font-bold text-slate-900 shadow" role="note">⚠ {t("sandbox_banner")} — {t("sandbox_note")}</div>
-      <h1 className="mt-3 text-2xl font-extrabold">💳 {t("payment_center")}</h1>
+      <h1 className="mt-3 text-xl sm:text-2xl font-extrabold">💳 {t("payment_center")}</h1>
       {msg && <p role="status" className="mt-2 rounded-xl bg-emerald-50 p-3 font-medium">{msg}</p>}
       <h2 className="mt-4 font-bold">⏳ {t("waiting_approval")} ({pending.data?.length ?? 0})</h2>
       <div className="mt-2 space-y-2">
@@ -105,9 +168,35 @@ export function PaymentsPage() {
       </div>
       <h2 className="mt-6 text-xl font-bold">🧾 {t("sandbox_history")}</h2>
       <ul className="mt-2 space-y-2">
-        {txns.data?.map((x: any) => <li key={x.id} className="card !p-3 text-sm">✅ <strong>{x.sandbox_txn_id}</strong> · {inr(x.amount)} · {x.status} · {x.simulated_at?.slice(0, 19).replace("T", " ")}</li>)}
+        {txns.data?.map((x: any) => (
+          <li key={x.id} className="card flex flex-wrap items-center justify-between gap-2 !p-3 text-sm">
+            <span className="flex flex-wrap items-center gap-1.5">
+              <span>✅</span>
+              <strong className="font-mono text-xs sm:text-sm break-all">{x.sandbox_txn_id}</strong>
+              <span className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${x.auto_paid ? "bg-emerald-700 text-white" : "bg-slate-200 text-slate-800"}`}>
+                {x.auto_paid ? t("auto_paid_badge") : t("manual_paid_badge")}
+              </span>
+              {x.invoice_number && <span className="text-slate-600">· {x.invoice_number}</span>}
+              {x.supplier_name && <span className="text-slate-500">({x.supplier_name})</span>}
+              <span>· <strong>{inr(x.amount)}</strong></span>
+              <span className="text-xs text-slate-500">· {formatIstTime(x.simulated_at)}</span>
+            </span>
+            <button
+              type="button"
+              className="rounded-lg border border-emerald-700 px-3 py-1 text-xs font-semibold text-emerald-800 hover:bg-emerald-50"
+              onClick={() => setReceiptModalTxn(x)}
+            >
+              🧾 {t("view_receipt")}
+            </button>
+          </li>
+        ))}
         {txns.data?.length === 0 && <li className="text-slate-500">{t("no_txns")}</li>}
       </ul>
+
+      {/* Strictly read-only Auto-Pay / Sandbox Receipt Modal (replayable, NEVER calls simulate) */}
+      {receiptModalTxn && (
+        <AutoPayReceiptModal txn={receiptModalTxn} onClose={closeReceiptModal} />
+      )}
 
       {/* Mock UPI Checkout Popup — strictly TEST MODE, NO PIN / card / bank login fields */}
       {checkout && (
