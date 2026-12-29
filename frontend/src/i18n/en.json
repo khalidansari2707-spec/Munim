@@ -217,8 +217,6 @@
   "shop_expense_single": "Shop expense",
   "profit_from_sale": "Profit from sale",
   "net_earning_formula": "Sale profit − Shop expense (purchases excluded)",
-  "net_cash": "Net cash",
-  "net_cash_formula": "Sale − Purchase − Shop expense",
   "supplier_dues": "Supplier dues",
   "supplier_dues_sub": "Unpaid invoices (all time, excludes rejected/blocked)",
   "cash_purchase": "Cash purchase",

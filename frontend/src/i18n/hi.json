@@ -217,8 +217,6 @@
   "shop_expense_single": "दुकान खर्च",
   "profit_from_sale": "बिक्री से लाभ",
   "net_earning_formula": "बिक्री लाभ − दुकान खर्च (खरीद शामिल नहीं)",
-  "net_cash": "नेट कैश",
-  "net_cash_formula": "बिक्री − खरीद − दुकान खर्च",
   "supplier_dues": "सप्लायर बकाया",
   "supplier_dues_sub": "बिना भुगतान बिल (अब तक, अस्वीकृत/ब्लॉक छोड़कर)",
   "cash_purchase": "नकद खरीद",

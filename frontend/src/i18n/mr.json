@@ -217,8 +217,6 @@
   "shop_expense_single": "दुकान खर्च",
   "profit_from_sale": "विक्रीतून नफा",
   "net_earning_formula": "विक्री नफा − दुकान खर्च (खरेदी वगळून)",
-  "net_cash": "निव्वळ रोख",
-  "net_cash_formula": "विक्री − खरेदी − दुकान खर्च",
   "supplier_dues": "पुरवठादार देणे",
   "supplier_dues_sub": "न भरलेल्या पावत्या (एकूण, नाकारलेल्या/ब्लॉक वगळून)",
   "cash_purchase": "रोख खरेदी",

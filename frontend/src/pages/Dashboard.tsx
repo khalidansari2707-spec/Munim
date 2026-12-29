@@ -31,7 +31,6 @@ export default function Dashboard() {
   const pct = b?.configured ? Math.min(100, (b.used / b.limit) * 100) : 0;
   const catData = Object.entries(pnl.data?.expenses_by_category ?? {}).map(([name, value]) => ({ name, value }));
   const netVal = Number(summary.data?.net_earning ?? 0);
-  const netCashVal = Number(summary.data?.net_cash ?? 0);
   const missingProfit = Number(summary.data?.sales_without_profit_count ?? 0);
   const pendingCount = Number(summary.data?.pending_approvals ?? 0);
 
@@ -115,7 +114,7 @@ export default function Dashboard() {
           grad="from-sky-500 to-blue-600"
         />
       </div>
-      <div className="mt-3 grid gap-3 sm:gap-4 grid-cols-1 sm:grid-cols-3">
+      <div className="mt-3 grid gap-3 sm:gap-4 grid-cols-1 sm:grid-cols-2">
         <Stat
           testId="card-net-earning"
           label={t("net_earning")}
@@ -134,13 +133,6 @@ export default function Dashboard() {
             </p>
           }
           grad={netVal < 0 ? "from-rose-600 to-red-700" : "from-violet-600 to-indigo-700"}
-        />
-        <Stat
-          testId="card-net-cash"
-          label={t("net_cash")}
-          value={inr(netCashVal)}
-          sub={t("net_cash_formula")}
-          grad={netCashVal < 0 ? "from-red-600 to-rose-700" : "from-emerald-600 to-green-700"}
         />
         <Stat
           testId="card-supplier-dues"
