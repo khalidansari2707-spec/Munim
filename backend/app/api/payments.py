@@ -172,12 +172,19 @@ def decide(pid: str, body: DecisionIn, user: User = Depends(get_current_user), d
             raise HTTPException(403, "Cannot approve invoice with missing required fields. Correct the invoice fields and re-verify first.")
         if inv.extraction_confidence < 0.5 and not owner_corrected:
             raise HTTPException(403, "Cannot approve a low-confidence invoice until the owner reviews and corrects its fields.")
+        bs = budget_status(db, user.business_id, exclude_payment_id=p.id)
+        exceeds_budget = bool(bs["configured"] and inv.total_amount > bs["remaining"] + 0.01)
         if body.override_budget:
-            bs = budget_status(db, user.business_id)
             if bs["configured"] and not bs["allow_override"]:
                 raise HTTPException(403, "Weekly budget override is disabled by policy. This invoice exceeds the remaining budget.")
             if not body.reason:
                 raise HTTPException(422, "A reason is mandatory when overriding the weekly budget.")
+        elif exceeds_budget:
+            raise HTTPException(
+                403,
+                f"Weekly budget exceeded: remaining ₹{bs['remaining']:,.2f} of ₹{bs['limit']:,.2f}, "
+                f"invoice is ₹{inv.total_amount:,.2f}. Cannot approve without an authorized budget override and reason.",
+            )
         p.status, p.override_budget = "approved", body.override_budget
         inv.status = "approved"
     elif body.action == "reject":
@@ -241,11 +248,14 @@ def veriswap_gate(db: Session, user: User, p: Payment, inv: Invoice) -> tuple[bo
     if snap.get("registered_upi_id") and now_snap.get("registered_upi_id") \
             and snap["registered_upi_id"] != now_snap["registered_upi_id"]:
         return False, "Supplier UPI ID changed after approval. Re-verify before paying."
-    bs = budget_status(db, user.business_id)
+    # Check remaining budget excluding this payment (no double-counting when status='approved')
+    bs = budget_status(db, user.business_id, exclude_payment_id=p.id)
     if bs["configured"] and inv.total_amount > bs["remaining"] + 0.01 and not p.override_budget:
-        # remaining already includes this payment? approved counts in used; re-check: if total alone > limit, definitely deny
-        if inv.total_amount > bs["limit"]:
-            return False, "Invoice alone exceeds the weekly budget limit."
+        return (
+            False,
+            f"Weekly budget exceeded: remaining ₹{bs['remaining']:,.2f} of ₹{bs['limit']:,.2f}, "
+            f"invoice is ₹{inv.total_amount:,.2f}. No authorized budget override was recorded.",
+        )
     return True, "ok"
 
 
@@ -323,6 +333,10 @@ def maybe_auto_pay_sandbox(db: Session, biz, inv: Invoice, ver_result: dict) -> 
         return {"id": existing_txn.id, "sandbox_txn_id": existing_txn.sandbox_txn_id,
                 "status": existing_txn.status, "amount": existing_txn.amount, "idempotent_replay": True}
     p = db.scalar(select(Payment).where(Payment.invoice_id == inv.id).order_by(Payment.created_at.desc()))
+    # Belt-and-suspenders live remaining budget check (excluding this payment — no double-counting)
+    bs = budget_status(db, biz.id, exclude_payment_id=p.id if p else None)
+    if not bs["configured"] or inv.total_amount > bs["remaining"] + 0.01:
+        return None
     if not p:
         p = Payment(id=new_uuid(), business_id=biz.id, invoice_id=inv.id,
                     amount=inv.total_amount, status="pending_approval")

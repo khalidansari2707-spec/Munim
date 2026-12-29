@@ -48,14 +48,16 @@ def account_fingerprint(account_number: str) -> str:
     return hashlib.sha256(re.sub(r"\D", "", account_number or "").encode()).hexdigest()
 
 
-def _week_used(db: Session, business_id: str, week_start) -> float:
-    from app.models.business import Payment, Transaction
+def _week_used(db: Session, business_id: str, week_start, exclude_payment_id: str | None = None) -> float:
+    from app.models.business import Payment
     rows = db.scalars(
         select(Payment).where(Payment.business_id == business_id,
                                Payment.status.in_(["approved", "simulated_success"]))
     ).all()
     total = 0.0
     for p in rows:
+        if exclude_payment_id and p.id == exclude_payment_id:
+            continue
         when = p.decided_at
         if when and when.date() >= week_start:
             total += p.amount
@@ -69,11 +71,11 @@ def current_budget(db: Session, business_id: str) -> Budget | None:
                                           Budget.week_start == week_start))
 
 
-def budget_status(db: Session, business_id: str) -> dict:
+def budget_status(db: Session, business_id: str, exclude_payment_id: str | None = None) -> dict:
     b = current_budget(db, business_id)
     if not b:
         return {"configured": False, "limit": 0, "used": 0, "remaining": 0, "allow_override": False, "week_start": None}
-    used = _week_used(db, business_id, b.week_start)
+    used = _week_used(db, business_id, b.week_start, exclude_payment_id=exclude_payment_id)
     return {"configured": True, "limit": b.limit_amount, "used": used,
             "remaining": round(b.limit_amount - used, 2),
             "allow_override": b.allow_override, "is_hard_limit": b.is_hard_limit,
