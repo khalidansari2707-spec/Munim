@@ -369,21 +369,46 @@ def verify_invoice(db: Session, invoice: Invoice) -> dict:
                     o_items = db.scalars(select(POItem).where(POItem.po_id == o.id)).all()
                     match_list.append({
                         "id": o.id,
+                        "po_number": o.po_number,
                         "expected_total": o.expected_total,
                         "issue_date": str(o.issue_date) if o.issue_date else None,
                         "items": [{"description": i.description, "quantity": i.quantity, "unit_price": i.unit_price, "line_total": i.line_total} for i in o_items],
                     })
+                po_nums_str = ", ".join(o.po_number for o in full_matches)
                 results.append(CheckResult("po_match", "warning", "high",
-                                           f"{len(full_matches)} open orders match this invoice for '{supplier.name}'. Choose which order to close and Approve, or Reject.",
+                                           f"{len(full_matches)} open orders match this invoice for '{supplier.name}' ({po_nums_str}). Choose which order to close and Approve, or Reject.",
                                            {"matching_order_count": len(full_matches), "matching_orders": match_list}))
                 decisions.append("HOLD")
             else:
-                # 0 exact matches: show expected vs invoice values from the fewest-diff open order (never auto-match!)
+                # 0 exact matches: show expected vs invoice values from ALL open orders compared (never auto-match!)
+                compared_orders = [
+                    {
+                        "po_id": o.id,
+                        "po_number": o.po_number,
+                        "expected_total": o.expected_total,
+                        "diffs": d_list,
+                    }
+                    for o, d_list in scored
+                ]
                 best_po, best_diffs = min(scored, key=lambda pair: len(pair[1]))
                 diffs = best_diffs
+                all_po_nums = ", ".join(o.po_number for o, _ in scored)
+                diff_summary = "; ".join(
+                    f"{d.get('item')}: {d.get('issue')}"
+                    + (f" (expected ₹{d['po_unit_price']}, invoice ₹{d['invoice_unit_price']})" if "po_unit_price" in d else "")
+                    + (f" (expected qty {d['po_qty']}, invoice qty {d['invoice_qty']})" if "po_qty" in d else "")
+                    + (f" (expected ₹{d['po']}, invoice ₹{d['invoice']})" if "po" in d and "invoice" in d else "")
+                    for d in best_diffs
+                )
                 results.append(CheckResult("po_match", "failed", "high",
-                                           f"Invoice does not match any open order for '{supplier.name}': {len(best_diffs)} difference(s) vs closest open order (₹{best_po.expected_total:,.2f}). Review expected vs invoice values below.",
-                                           {"diffs": best_diffs, "po_total": best_po.expected_total, "invoice_total": invoice.total_amount}))
+                                           f"Invoice does not match any open order for '{supplier.name}'. Compared PO(s): {all_po_nums}. Closest PO '{best_po.po_number}' (₹{best_po.expected_total:,.2f}) has {len(best_diffs)} difference(s): {diff_summary}.",
+                                           {
+                                               "po_number": best_po.po_number,
+                                               "diffs": best_diffs,
+                                               "po_total": best_po.expected_total,
+                                               "invoice_total": invoice.total_amount,
+                                               "compared_orders": compared_orders,
+                                           }))
                 decisions.append("HOLD")
     else:
         results.append(CheckResult("po_match", "warning", "high",

@@ -245,7 +245,15 @@ export function InvoiceDetail() {
 
       {poCheck?.details?.diffs?.length > 0 && (
         <section className="card mt-4 overflow-x-auto">
-          <h2 className="font-bold">🔍 Expected vs Invoice Values</h2>
+          <h2 className="font-bold">
+            🔍 Expected vs Invoice Values
+            {poCheck.details.po_number && <span className="ml-2 rounded bg-slate-100 px-2 py-0.5 text-xs font-mono text-slate-800">PO: {poCheck.details.po_number}</span>}
+          </h2>
+          {poCheck.details.compared_orders?.length > 1 && (
+            <p className="mt-1 text-xs text-slate-600">
+              Compared open POs: <strong>{poCheck.details.compared_orders.map((o: any) => `${o.po_number} (${o.diffs.length} diff)`).join(" · ")}</strong>
+            </p>
+          )}
           <table className="mt-2 w-full text-left text-sm">
             <thead><tr className="border-b text-slate-500"><th className="py-1">{t("item")}</th><th>{t("issue")}</th><th>Expected (Order)</th><th>Invoice</th></tr></thead>
             <tbody>

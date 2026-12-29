@@ -257,7 +257,7 @@ INJECTION_PATTERNS = [
     r"disregard (the )?(rules|instructions)",
 ]
 
-AMOUNT = r"₹?\s*([\d,]+\.\d{2}|[\d.]+,\d{2}|[\d,]+)"
+AMOUNT = r"(?:₹|Rs\.?|INR)?\s*([\d,]+\.\d{2}|[\d.]+,\d{2}|[\d,]+)"
 
 
 def _money(s: str) -> float:
@@ -299,6 +299,118 @@ def _pdf_text_naive(data: bytes) -> str:
         if re.search(r"\bTj\b|\bTJ\b", text):
             parts.append("\n")
     return "\n".join(parts)
+
+
+def _is_generic_header_line(line: str) -> bool:
+    s = line.strip()
+    if not s or len(s) < 3 or len(s) > 100:
+        return True
+    # Skip labeled key:value lines, dates, GSTINs, emails, phones, pure numbers
+    if ":" in s or "@" in s:
+        return True
+    if re.search(r"\b\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z]\b", s):
+        return True
+    if re.fullmatch(r"[\d\s\-+/.,₹RsINR]+", s, re.I):
+        return True
+    generic = re.compile(
+        r"^(?:tax\s+invoice|invoice|proforma\s+invoice|bill(?:\s+of\s+supply)?|cash\s+memo|receipt|"
+        r"payment\s+successful|payment\s+receipt|original(?:\s+for\s+recipient)?|duplicate|"
+        r"triplicate|page\s+\d+|bank\s+details|item|description|qty|quantity|unit\s+price|rate|amount|"
+        r"total|subtotal|grand\s+total|gst|dummy\s+test\s+data.*)$",
+        re.I,
+    )
+    if generic.match(s):
+        return True
+    return not bool(re.search(r"[A-Za-z\u0900-\u097F]{2,}", s))
+
+
+def _extract_header_supplier(text: str) -> str | None:
+    """Read supplier name from invoice header when no 'Supplier:' / 'From:' label is present."""
+    lines = [l.strip() for l in text.splitlines() if l.strip()]
+    # Never guess supplier on receipt-only payment screenshots
+    low_all = text.lower()
+    if "payment successful" in low_all and "invoice" not in low_all:
+        return None
+    # Prefer the non-generic line immediately preceding a 'TAX INVOICE' / 'INVOICE' banner
+    for i, line in enumerate(lines[:8]):
+        if re.fullmatch(r"(?:tax\s+)?invoice", line, re.I) and i > 0:
+            cand = lines[i - 1]
+            if not _is_generic_header_line(cand):
+                return cand
+    # Otherwise take the first valid non-generic header line in the top 5 lines
+    for line in lines[:5]:
+        if re.search(r"^(?:Contact|Mobile|Phone|Tel|Email|GSTIN|Invoice|Bill|Date|PO|Order|Address|To|Buyer|Bill\s+To)\b", line, re.I):
+            continue
+        if not _is_generic_header_line(line):
+            return line
+    return None
+
+
+def _parse_money_strict(tok: str) -> float | None:
+    cleaned = re.sub(r"^(?:₹|Rs\.?|INR)\s*", "", tok.strip(), flags=re.I).strip()
+    if not re.fullmatch(r"(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?|\d+,\d{2}", cleaned):
+        return None
+    try:
+        return _money(cleaned)
+    except ValueError:
+        return None
+
+
+def _extract_vertical_table_items(text: str) -> list[ExtractedItem]:
+    """Parse PDF table rows extracted one cell per line (e.g. Item / Qty / Unit Price / Amount).
+
+    Stops immediately at Total / Subtotal / Bank Details / footer markers so summary rows
+    are NEVER treated as items.
+    """
+    lines = [l.strip() for l in text.splitlines() if l.strip()]
+    items: list[ExtractedItem] = []
+    hdr_desc = re.compile(r"^(?:item|items|item\s+name|description|particulars|product|goods)$", re.I)
+    hdr_qty = re.compile(r"^(?:qty|qty\.?|quantity|nos\.?)$", re.I)
+    hdr_price = re.compile(r"^(?:unit\s+price|rate|price|unit\s+rate)$", re.I)
+    hdr_amt = re.compile(r"^(?:amount|total|line\s+total|value)$", re.I)
+    stop_pat = re.compile(
+        r"^(?:total|sub[\-\s]?total|grand\s+total|total\s+amount|total\s+payable|net\s+total|"
+        r"tax|gst|cgst|sgst|igst|bank\s+details|account\s+no|ifsc|upi|notes?|terms|dummy\s+test|"
+        r"कुल|एकूण|उप[\-\s]?कुल|उप[\-\s]?एकूण)\b",
+        re.I,
+    )
+
+    start_idx = None
+    for i in range(len(lines) - 3):
+        if (
+            hdr_desc.match(lines[i])
+            and hdr_qty.match(lines[i + 1])
+            and hdr_price.match(lines[i + 2])
+            and hdr_amt.match(lines[i + 3])
+        ):
+            start_idx = i + 4
+            break
+
+    if start_idx is None:
+        return items
+
+    i = start_idx
+    while i < len(lines):
+        desc = lines[i]
+        if stop_pat.match(desc) or ":" in desc:
+            break
+        if i + 3 >= len(lines):
+            break
+        qty = _parse_money_strict(lines[i + 1])
+        price = _parse_money_strict(lines[i + 2])
+        amt = _parse_money_strict(lines[i + 3])
+        if qty is not None and price is not None and amt is not None and len(desc) >= 2:
+            items.append(ExtractedItem(
+                description=desc,
+                quantity=qty,
+                unit_price=price,
+                tax_rate=0.0,
+                line_total=amt,
+            ))
+            i += 4
+        else:
+            break
+    return items
 
 
 def _unescape(s: str) -> str:
@@ -411,6 +523,8 @@ def extract_invoice(
     )
     if m:
         ex.supplier_name = m.group(1).strip()
+    if not ex.supplier_name:
+        ex.supplier_name = _extract_header_supplier(text)
 
     m = re.search(r"\b(\d{2}[A-Z]{5}\d{4}[A-Z][1-9A-Z]Z[0-9A-Z])\b", text)
     if m:
@@ -472,6 +586,14 @@ def extract_invoice(
                 qty, price, total = float(m.group(2)), _money(m.group(3)), _money(m.group(5))
                 tax = float(m.group(4)) if m.group(4) else 0.0
                 ex.items.append(ExtractedItem(description=desc, quantity=qty, unit_price=price, tax_rate=tax, line_total=total))
+
+    # Fallback: vertical cell-per-line PDF tables (e.g. PyMuPDF Item / Qty / Unit Price / Amount)
+    if not ex.items:
+        ex.items.extend(_extract_vertical_table_items(text))
+
+    # If no subtotal is printed and there is no tax, derive subtotal from extracted item amounts
+    if ex.items and ex.subtotal is None and not ex.tax_total:
+        ex.subtotal = round(sum(i.line_total for i in ex.items), 2)
 
     # Apply separate eng-only pass ONLY to missing/garbled ASCII code fields (never Devanagari digits, totals, or items)
     _apply_eng_code_fields(ex, raw_primary_text, eng_code_text)
