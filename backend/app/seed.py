@@ -71,11 +71,13 @@ def run():
             db.add(Customer(id=new_uuid(), business_id=biz.id, name=cname, phone="9000000001", balance=bal))
 
         # 8 weeks of sales/expenses (deterministic)
-        cats = ["rent", "electricity", "transport", "packaging", "salary"]
+        cats = ["rent", "electricity", "transport", "other", "salary"]
         for w in range(8):
             d = today - timedelta(days=w * 7 + 2)
+            sale_amt = 38000 + w * 700
+            sale_profit = round(sale_amt * 0.22, 2)
             db.add(Sale(id=new_uuid(), business_id=biz.id, txn_date=d, category="retail",
-                        amount=38000 + w * 700, party="Retail counter", payment_mode="upi"))
+                        amount=sale_amt, profit=sale_profit, party="Retail counter", payment_mode="upi"))
             for j, c in enumerate(cats):
                 db.add(Expense(id=new_uuid(), business_id=biz.id, txn_date=d - timedelta(days=j),
                                category=c, amount=900 + w * 120 + j * 250, party=c, payment_mode="bank"))

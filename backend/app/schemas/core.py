@@ -1,6 +1,8 @@
 from datetime import date
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+from app.engines.earnings import normalize_expense_category
 
 
 class SupplierIn(BaseModel):
@@ -60,6 +62,62 @@ class MoneyIn(BaseModel):
     party: str | None = None
     notes: str | None = None
     payment_mode: str | None = None
+
+
+class SaleIn(BaseModel):
+    txn_date: date
+    category: str = "general"
+    amount: float = Field(gt=0)
+    profit: float  # Required for new sales; negative allowed (loss)
+    party: str | None = None
+    notes: str | None = None
+    payment_mode: str | None = None
+
+    @model_validator(mode="after")
+    def _check_profit(self):
+        if self.profit > self.amount:
+            raise ValueError("Profit cannot exceed the sale amount.")
+        return self
+
+
+class SaleUpdate(BaseModel):
+    txn_date: date | None = None
+    category: str | None = None
+    amount: float | None = Field(default=None, gt=0)
+    profit: float | None = None
+    party: str | None = None
+    notes: str | None = None
+    payment_mode: str | None = None
+
+
+class ExpenseIn(BaseModel):
+    txn_date: date
+    category: str
+    amount: float = Field(gt=0)
+    party: str | None = None
+    notes: str | None = None
+    payment_mode: str | None = None
+
+    @field_validator("category")
+    @classmethod
+    def _check_cat(cls, v: str) -> str:
+        return normalize_expense_category(v)
+
+
+class ExpenseUpdate(BaseModel):
+    txn_date: date | None = None
+    category: str | None = None
+    amount: float | None = Field(default=None, gt=0)
+    party: str | None = None
+    notes: str | None = None
+    payment_mode: str | None = None
+
+    @field_validator("category")
+    @classmethod
+    def _check_cat(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        return normalize_expense_category(v)
 
 
 class CustomerIn(BaseModel):

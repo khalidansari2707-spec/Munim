@@ -27,7 +27,17 @@ async function call<T>(path: string, init: RequestInit = {}, retry = true): Prom
   }
   if (!res.ok) {
     const body = await res.json().catch(() => ({ detail: res.statusText }));
-    throw new Error(body.detail ?? "Request failed");
+    let msg = "Request failed";
+    if (typeof body?.detail === "string") {
+      msg = body.detail;
+    } else if (Array.isArray(body?.detail)) {
+      msg = body.detail
+        .map((e: any) => String(e?.msg ?? e).replace(/^Value error,\s*/i, ""))
+        .join("; ");
+    } else if (res.statusText) {
+      msg = res.statusText;
+    }
+    throw new Error(msg);
   }
   return res.json() as Promise<T>;
 }
@@ -51,10 +61,15 @@ export const api = {
   budgetStatus: () => call<any>("/budgets/status"),
   weeklyBudget: () => call<any>("/budgets/weekly"),
   putBudget: (b: object) => call<any>("/budgets/weekly", { method: "PUT", body: JSON.stringify(b) }),
+  expenseCategories: () => call<string[]>("/expenses/categories"),
   expenses: () => call<any[]>("/expenses"),
   createExpense: (b: object) => call<any>("/expenses", { method: "POST", body: JSON.stringify(b) }),
+  updateExpense: (id: string, b: object) => call<any>(`/expenses/${id}`, { method: "PUT", body: JSON.stringify(b) }),
+  deleteExpense: (id: string) => call<any>(`/expenses/${id}`, { method: "DELETE" }),
   sales: () => call<any[]>("/sales"),
   createSale: (b: object) => call<any>("/sales", { method: "POST", body: JSON.stringify(b) }),
+  updateSale: (id: string, b: object) => call<any>(`/sales/${id}`, { method: "PUT", body: JSON.stringify(b) }),
+  deleteSale: (id: string) => call<any>(`/sales/${id}`, { method: "DELETE" }),
   customers: () => call<any[]>("/customers"),
   createCustomer: (b: object) => call<any>("/customers", { method: "POST", body: JSON.stringify(b) }),
   createStaff: (b: object) => call<any>("/business/staff", { method: "POST", body: JSON.stringify(b) }),
@@ -98,9 +113,9 @@ export const api = {
   simulate: (id: string) => call<any>(`/payments/${id}/simulate`, { method: "POST" }),
   transactions: () => call<any[]>("/transactions"),
   // analytics / assistant / audit
-  summary: () => call<any>("/analytics/summary"),
+  summary: (period = "all") => call<any>(`/analytics/summary?period=${encodeURIComponent(period)}`),
   weeklySpend: () => call<any[]>("/analytics/weekly-spend"),
-  pnl: () => call<any>("/analytics/pnl"),
+  pnl: (period = "all") => call<any>(`/analytics/pnl?period=${encodeURIComponent(period)}`),
   cashflow: () => call<any>("/analytics/cashflow"),
   assistant: (message: string, language: string) => call<any>("/assistant/message", { method: "POST", body: JSON.stringify({ message, language }) }),
   assistantHistory: () => call<any[]>("/assistant/history"),

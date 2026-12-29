@@ -135,6 +135,7 @@ class Sale(TimestampMixin, Base):
     txn_date: Mapped[date] = mapped_column(Date)
     category: Mapped[str] = mapped_column(String(100), default="general")
     amount: Mapped[float] = mapped_column(Float)
+    profit: Mapped[float | None] = mapped_column(Float, nullable=True)  # NULL for legacy sales; never guessed
     party: Mapped[str | None] = mapped_column(String(200), nullable=True)
     notes: Mapped[str | None] = mapped_column(Text, nullable=True)
     payment_mode: Mapped[str | None] = mapped_column(String(30), nullable=True)

@@ -301,37 +301,70 @@ export function AssistantPage() {
 
 export function AnalyticsPage() {
   const { t } = useTranslation();
-  const pnl = useQuery({ queryKey: ["pnl"], queryFn: api.pnl });
+  const [period, setPeriod] = useState<"today" | "week" | "month" | "all">("all");
+  const pnl = useQuery({ queryKey: ["pnl", period], queryFn: () => api.pnl(period) });
   const spend = useQuery({ queryKey: ["spend"], queryFn: api.weeklySpend });
   const cf = useQuery({ queryKey: ["cf"], queryFn: api.cashflow });
   const d = pnl.data;
   const maxSpend = Math.max(1, ...(spend.data ?? []).map((w: any) => w.amount));
+  const netVal = Number(d?.net_earning ?? 0);
+  const catEntries = Object.entries(d?.expenses_by_category ?? {});
+  const periods: { id: "today" | "week" | "month" | "all"; label: string }[] = [
+    { id: "today", label: t("period_today") },
+    { id: "week", label: t("period_week") },
+    { id: "month", label: t("period_month") },
+    { id: "all", label: t("period_all") },
+  ];
   return (
-    <main className="mx-auto max-w-7xl p-4">
-      <h1 className="text-2xl font-extrabold">📈 {t("analytics")}</h1>
-      <div className="mt-4 grid gap-4 sm:grid-cols-3">
-        <div className="rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-600 p-5 text-white shadow"><p>{t("sales")}</p><p className="text-3xl font-extrabold">{inr(d?.total_sales)}</p></div>
-        <div className="rounded-2xl bg-gradient-to-br from-amber-500 to-orange-600 p-5 text-white shadow"><p>{t("expenses")}</p><p className="text-3xl font-extrabold">{inr(d?.total_expenses)}</p></div>
-        <div className="rounded-2xl bg-gradient-to-br from-blue-500 to-indigo-600 p-5 text-white shadow"><p>{t("profit")}</p><p className="text-3xl font-extrabold">{inr(d?.profit)}</p></div>
+    <main className="mx-auto max-w-7xl p-3 sm:p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h1 className="text-xl sm:text-2xl font-extrabold">📈 {t("analytics")}</h1>
+        <div className="inline-flex flex-wrap rounded-xl bg-white p-1 shadow-sm border" role="tablist" aria-label="Analytics period (IST)">
+          {periods.map((p) => (
+            <button key={p.id} type="button" role="tab" aria-selected={period === p.id} onClick={() => setPeriod(p.id)}
+              className={`rounded-lg px-3 py-1 text-sm font-semibold ${period === p.id ? "bg-emerald-700 text-white" : "text-slate-600 hover:bg-slate-100"}`}>
+              {p.label}
+            </button>
+          ))}
+        </div>
       </div>
+      <div className="mt-4 grid gap-3 sm:gap-4 grid-cols-1 sm:grid-cols-2 lg:grid-cols-4">
+        <div className="rounded-2xl bg-gradient-to-br from-emerald-500 to-teal-600 p-5 text-white shadow"><p className="text-sm text-white/85">{t("total_sale")}</p><p className="text-2xl sm:text-3xl font-extrabold">{inr(d?.total_sales)}</p></div>
+        <div className="rounded-2xl bg-gradient-to-br from-sky-500 to-blue-600 p-5 text-white shadow"><p className="text-sm text-white/85">{t("profit_from_sales")}</p><p className="text-2xl sm:text-3xl font-extrabold">{inr(d?.total_sale_profit)}</p></div>
+        <div className="rounded-2xl bg-gradient-to-br from-amber-500 to-orange-600 p-5 text-white shadow"><p className="text-sm text-white/85">{t("shop_expenses")}</p><p className="text-2xl sm:text-3xl font-extrabold">{inr(d?.total_expenses)}</p></div>
+        <div className={`rounded-2xl p-5 text-white shadow bg-gradient-to-br ${netVal < 0 ? "from-rose-600 to-red-700" : "from-violet-600 to-indigo-700"}`}><p className="text-sm text-white/85">{t("net_earning")}</p><p className="text-2xl sm:text-3xl font-extrabold">{inr(netVal)}</p></div>
+      </div>
+      {(d?.sales_without_profit_count ?? 0) > 0 && (
+        <p className="mt-3 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+          ⚠️ {t("missing_profit_note", { count: d.sales_without_profit_count })}. <Link to="/books" className="font-semibold underline">{t("add_profit_link")} →</Link>
+        </p>
+      )}
       <section className="card mt-4">
-        <h2 className="font-bold">{t("expenses_by_category")}</h2>
-        {Object.entries(d?.expenses_by_category ?? {}).map(([k, v]: any) => (
-          <div key={k} className="mt-1.5 flex items-center gap-2 text-sm"><span className="w-28 capitalize">{k}</span>
-            <div className="h-3 rounded bg-amber-500" style={{ width: `${Math.max(3, (v / Math.max(1, d?.total_expenses)) * 100)}%` }} /><span>{inr(v)}</span></div>
-        ))}
-        <h2 className="mt-5 font-bold">{t("weekly_spend")}</h2>
-        {spend.data?.map((w: any) => (
-          <div key={w.week_start} className="mt-1.5 flex items-center gap-2 text-sm"><span className="w-28">{w.week_start}</span>
-            <div className="h-3 rounded bg-emerald-600" style={{ width: `${Math.max(3, (w.amount / maxSpend) * 100)}%` }} /><span>{inr(w.amount)}</span></div>
-        ))}
+        <h2 className="font-bold">{t("expenses_by_category")} <span className="text-xs font-normal text-slate-500">({t("shop_expenses_only")})</span></h2>
+        {pnl.isLoading ? <p className="mt-2 text-sm text-slate-500">{t("loading")}</p>
+          : catEntries.length ? catEntries.map(([k, v]: any) => (
+            <div key={k} className="mt-1.5 flex items-center gap-2 text-sm"><span className="w-28 capitalize">{t(`cat_${k}`, { defaultValue: k })}</span>
+              <div className="h-3 rounded bg-amber-500" style={{ width: `${Math.max(3, (v / Math.max(1, d?.total_expenses)) * 100)}%` }} /><span>{inr(v)}</span></div>
+          )) : <p className="mt-2 text-sm text-slate-500">{t("no_entries_yet")}</p>}
+        <h2 className="mt-5 font-bold">{t("weekly_spend")} <span className="text-xs font-normal text-slate-500">({t("shop_expenses_only")})</span></h2>
+        {spend.isLoading ? <p className="mt-2 text-sm text-slate-500">{t("loading")}</p>
+          : (spend.data ?? []).length ? spend.data!.map((w: any) => (
+            <div key={w.week_start} className="mt-1.5 flex items-center gap-2 text-sm"><span className="w-28">{w.week_start}</span>
+              <div className="h-3 rounded bg-emerald-600" style={{ width: `${Math.max(3, (w.amount / maxSpend) * 100)}%` }} /><span>{inr(w.amount)}</span></div>
+          )) : <p className="mt-2 text-sm text-slate-500">{t("no_entries_yet")}</p>}
       </section>
       <section className="card mt-4">
         <h2 className="font-bold">🔮 {t("cashflow_twin")}</h2>
-        <p className="text-sm text-slate-500">{t("cashflow_hint")} · {t("weekly_avg")}: {t("sales")} {inr(cf.data?.weekly_avg_sales)} · {t("expenses")} {inr(cf.data?.weekly_avg_expenses)}</p>
-        {cf.data?.projection?.map((p: any) => (
-          <p key={p.week_offset} className="mt-1">+{p.week_offset} {t("weeks")}: {t("sales")} {inr(p.projected_sales)} · {t("expenses")} {inr(p.projected_expenses)} → <strong>{inr(p.projected_balance)}</strong> {p.low_liquidity_warning && <span className="font-semibold text-red-700">⚠ {t("low_liquidity")}</span>}</p>
-        ))}
+        <p className="text-sm text-slate-500">
+          {t("cashflow_hint")} · {t("weekly_avg")}: {t("sales")} {inr(cf.data?.weekly_avg_sales)} · {t("shop_expenses")} {inr(cf.data?.weekly_avg_shop_expenses)} + {t("supplier_payments_out")} {inr(cf.data?.weekly_avg_supplier_payments)} = {t("total_outflow")} {inr(cf.data?.weekly_avg_expenses)}
+        </p>
+        <div className="mt-2 space-y-1 text-sm">
+          {cf.data?.projection?.map((p: any) => (
+            <p key={p.week_offset}>
+              +{p.week_offset} {t("weeks")}: {t("sales")} {inr(p.projected_sales)} · {t("shop_expenses")} {inr(p.projected_shop_expenses)} · {t("supplier_payments_out")} {inr(p.projected_supplier_payments)} → <strong>{inr(p.projected_balance)}</strong> {p.low_liquidity_warning && <span className="font-semibold text-red-700">⚠ {t("low_liquidity")}</span>}
+            </p>
+          ))}
+        </div>
       </section>
     </main>
   );
@@ -373,38 +406,315 @@ export function AuditPage() {
   );
 }
 
+const SHOP_CATS = ["rent", "electricity", "salary", "tea", "transport", "repairs", "other"] as const;
+
+function istTodayStr(): string {
+  const ist = new Date(Date.now() + 5.5 * 60 * 60 * 1000);
+  return ist.toISOString().slice(0, 10);
+}
+
 export function BooksPage() {
   const { t } = useTranslation();
   const qc = useQueryClient();
   const expenses = useQuery({ queryKey: ["expenses"], queryFn: api.expenses });
   const sales = useQuery({ queryKey: ["sales"], queryFn: api.sales });
   const customers = useQuery({ queryKey: ["customers"], queryFn: api.customers });
-  const [kind, setKind] = useState<"expense" | "sale">("expense");
-  const [f, setF] = useState({ txn_date: new Date().toISOString().slice(0, 10), category: "", amount: "", party: "" });
-  const createM = useMutation({ mutationFn: () => (kind === "expense" ? api.createExpense : api.createSale)({ ...f, amount: Number(f.amount) }), onSuccess: () => qc.invalidateQueries() });
+
+  const [kind, setKind] = useState<"sale" | "expense">("sale");
+  const [f, setF] = useState({ txn_date: istTodayStr(), category: "retail", amount: "", profit: "", party: "" });
+  const [formErr, setFormErr] = useState("");
+  const [okMsg, setOkMsg] = useState("");
+  const [listErr, setListErr] = useState("");
+
+  const [editing, setEditing] = useState<{ kind: "sale" | "expense"; id: string; txn_date: string; category: string; amount: string; profit: string; party: string; hadNullProfit?: boolean } | null>(null);
   const [cust, setCust] = useState({ name: "", phone: "" });
+  const [custErr, setCustErr] = useState("");
+
+  const switchKind = (next: "sale" | "expense") => {
+    setKind(next);
+    setFormErr("");
+    setOkMsg("");
+    setF((prev) => ({
+      ...prev,
+      category: next === "expense" ? "rent" : "retail",
+      profit: next === "expense" ? "" : prev.profit,
+    }));
+  };
+
+  const createM = useMutation({
+    mutationFn: async () => {
+      const amt = Number(f.amount);
+      if (!f.amount || Number.isNaN(amt) || amt <= 0) throw new Error(t("amount_required_err"));
+      if (kind === "sale") {
+        if (f.profit.trim() === "") throw new Error(t("profit_required_err"));
+        const prof = Number(f.profit);
+        if (Number.isNaN(prof)) throw new Error(t("profit_required_err"));
+        if (prof > amt) throw new Error(t("profit_exceeds_sale_err"));
+        return api.createSale({
+          txn_date: f.txn_date,
+          category: f.category.trim() || "general",
+          amount: amt,
+          profit: prof,
+          party: f.party.trim() || null,
+        });
+      }
+      if (!f.category) throw new Error(t("category_required_err"));
+      return api.createExpense({
+        txn_date: f.txn_date,
+        category: f.category,
+        amount: amt,
+        party: f.party.trim() || null,
+      });
+    },
+    onSuccess: () => {
+      qc.invalidateQueries();
+      setFormErr("");
+      setOkMsg(t("saved"));
+      setF((prev) => ({ ...prev, amount: "", profit: "", party: "" }));
+    },
+    onError: (e: any) => {
+      setOkMsg("");
+      setFormErr(`${t("save_failed")}: ${e?.message || t("error_generic")}`);
+    },
+  });
+
+  const saveEditM = useMutation({
+    mutationFn: async () => {
+      if (!editing) return;
+      const amt = Number(editing.amount);
+      if (!editing.amount || Number.isNaN(amt) || amt <= 0) throw new Error(t("amount_required_err"));
+      if (editing.kind === "sale") {
+        let profVal: number | null | undefined;
+        if (editing.profit.trim() === "") {
+          if (editing.hadNullProfit) {
+            profVal = null;
+          } else {
+            throw new Error(t("profit_required_err"));
+          }
+        } else {
+          const p = Number(editing.profit);
+          if (Number.isNaN(p)) throw new Error(t("profit_required_err"));
+          if (p > amt) throw new Error(t("profit_exceeds_sale_err"));
+          profVal = p;
+        }
+        return api.updateSale(editing.id, {
+          txn_date: editing.txn_date,
+          category: editing.category.trim() || "general",
+          amount: amt,
+          profit: profVal,
+          party: editing.party.trim() || null,
+        });
+      }
+      if (!editing.category) throw new Error(t("category_required_err"));
+      return api.updateExpense(editing.id, {
+        txn_date: editing.txn_date,
+        category: editing.category,
+        amount: amt,
+        party: editing.party.trim() || null,
+      });
+    },
+    onSuccess: () => {
+      qc.invalidateQueries();
+      setEditing(null);
+      setListErr("");
+      setOkMsg(t("saved"));
+    },
+    onError: (e: any) => setListErr(`${t("save_failed")}: ${e?.message || t("error_generic")}`),
+  });
+
+  const deleteEntry = async (entryKind: "sale" | "expense", id: string) => {
+    if (!window.confirm(t("confirm_delete_entry"))) return;
+    setListErr("");
+    try {
+      if (entryKind === "sale") await api.deleteSale(id);
+      else await api.deleteExpense(id);
+      qc.invalidateQueries();
+    } catch (e: any) {
+      setListErr(`${t("delete_failed")}: ${e?.message || t("error_generic")}`);
+    }
+  };
+
+  const catLabel = (c: string) => t(`cat_${c}`, { defaultValue: c });
+
   return (
-    <main className="mx-auto max-w-7xl p-4">
-      <h1 className="text-2xl font-extrabold">📚 {t("books")}</h1>
-      <form className="card mt-4 grid gap-2 sm:grid-cols-6" onSubmit={(e) => { e.preventDefault(); createM.mutate(); }}>
-        <select className="rounded-lg border px-2 py-2" value={kind} onChange={(e) => setKind(e.target.value as any)}>
-          <option value="expense">{t("expense")}</option><option value="sale">{t("sale")}</option></select>
-        <input type="date" className="rounded-lg border px-2 py-2" value={f.txn_date} onChange={(e) => setF({ ...f, txn_date: e.target.value })} />
-        <input className="rounded-lg border px-2 py-2" placeholder={t("category")} value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })} />
-        <input className="rounded-lg border px-2 py-2" type="number" placeholder={t("amount")} value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} />
-        <input className="rounded-lg border px-2 py-2" placeholder={t("party")} value={f.party} onChange={(e) => setF({ ...f, party: e.target.value })} />
-        <button className="btn-primary">{t("add")}</button>
+    <main className="mx-auto max-w-7xl p-3 sm:p-4">
+      <h1 className="text-xl sm:text-2xl font-extrabold">📚 {t("books")}</h1>
+
+      <div className="mt-4 inline-flex rounded-xl bg-white p-1 shadow-sm border" role="tablist" aria-label="Entry type">
+        <button type="button" role="tab" aria-selected={kind === "sale"} onClick={() => switchKind("sale")}
+          className={`rounded-lg px-4 py-2 text-sm font-semibold ${kind === "sale" ? "bg-emerald-700 text-white shadow" : "text-slate-600 hover:bg-slate-100"}`}>
+          💰 {t("sale")}
+        </button>
+        <button type="button" role="tab" aria-selected={kind === "expense"} onClick={() => switchKind("expense")}
+          className={`rounded-lg px-4 py-2 text-sm font-semibold ${kind === "expense" ? "bg-amber-600 text-white shadow" : "text-slate-600 hover:bg-slate-100"}`}>
+          🧾 {t("expense")}
+        </button>
+      </div>
+
+      {kind === "expense" && (
+        <div className="mt-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950" role="note">
+          <strong>⚠️ {t("expense_stock_warning")}</strong> {t("expense_stock_sub")}
+        </div>
+      )}
+
+      {formErr && <p role="alert" className="mt-3 rounded-xl border border-red-300 bg-red-50 p-3 text-sm font-medium text-red-900">⛔ {formErr}</p>}
+      {okMsg && <p role="status" className="mt-3 rounded-xl bg-emerald-50 p-3 text-sm font-medium text-emerald-900">✅ {okMsg}</p>}
+      {listErr && <p role="alert" className="mt-3 rounded-xl border border-red-300 bg-red-50 p-3 text-sm font-medium text-red-900">⛔ {listErr}</p>}
+
+      <form className="card mt-3 grid gap-3 grid-cols-1 sm:grid-cols-2 lg:grid-cols-6" noValidate onSubmit={(e) => { e.preventDefault(); setFormErr(""); setOkMsg(""); createM.mutate(); }}>
+        <label className="text-xs font-semibold text-slate-600">
+          {t("date")}
+          <input type="date" className="mt-1 w-full rounded-lg border px-2 py-2 text-sm font-normal text-slate-900" value={f.txn_date} onChange={(e) => setF({ ...f, txn_date: e.target.value })} required />
+        </label>
+
+        <label className="text-xs font-semibold text-slate-600">
+          {t("category")}
+          {kind === "expense" ? (
+            <select className="mt-1 w-full rounded-lg border px-2 py-2 text-sm font-normal text-slate-900" value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })} required>
+              <option value="">{t("select_category")}</option>
+              {SHOP_CATS.map((c) => <option key={c} value={c}>{catLabel(c)}</option>)}
+            </select>
+          ) : (
+            <input className="mt-1 w-full rounded-lg border px-2 py-2 text-sm font-normal text-slate-900" placeholder="retail" value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })} />
+          )}
+        </label>
+
+        <label className="text-xs font-semibold text-slate-600">
+          {t("amount")} (₹)
+          <input className="mt-1 w-full rounded-lg border px-2 py-2 text-sm font-normal text-slate-900" type="number" step="0.01" placeholder="0" value={f.amount} onChange={(e) => setF({ ...f, amount: e.target.value })} required />
+        </label>
+
+        {kind === "sale" && (
+          <label className="text-xs font-semibold text-slate-600">
+            {t("profit_on_sale")} (₹) *
+            <input className="mt-1 w-full rounded-lg border px-2 py-2 text-sm font-normal text-slate-900" type="number" step="0.01" placeholder="e.g. 200 or -50" value={f.profit} onChange={(e) => setF({ ...f, profit: e.target.value })} required />
+            <span className="mt-0.5 block text-[11px] font-normal text-slate-500">{t("profit_required_hint")}</span>
+          </label>
+        )}
+
+        <label className="text-xs font-semibold text-slate-600">
+          {t("party")}
+          <input className="mt-1 w-full rounded-lg border px-2 py-2 text-sm font-normal text-slate-900" placeholder={t("party")} value={f.party} onChange={(e) => setF({ ...f, party: e.target.value })} />
+        </label>
+
+        <div className="flex items-end">
+          <button className="btn-primary w-full" disabled={createM.isPending}>{createM.isPending ? t("loading") : t("add")}</button>
+        </div>
       </form>
+
+      {/* Edit modal / inline panel */}
+      {editing && (
+        <div role="dialog" aria-modal="true" aria-label={t("edit")} className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+          <form className="w-full max-w-md space-y-3 rounded-2xl bg-white p-5 shadow-2xl" onSubmit={(e) => { e.preventDefault(); saveEditM.mutate(); }}>
+            <h2 className="text-lg font-bold">{t("edit")} {t(editing.kind)}</h2>
+            {listErr && <p role="alert" className="rounded-lg bg-red-50 p-2 text-xs text-red-900">⛔ {listErr}</p>}
+            <label className="block text-xs font-semibold text-slate-600">{t("date")}
+              <input type="date" className="mt-1 w-full rounded-lg border px-2 py-2 text-sm text-slate-900" value={editing.txn_date} onChange={(e) => setEditing({ ...editing, txn_date: e.target.value })} required />
+            </label>
+            <label className="block text-xs font-semibold text-slate-600">{t("category")}
+              {editing.kind === "expense" ? (
+                <select className="mt-1 w-full rounded-lg border px-2 py-2 text-sm text-slate-900" value={editing.category} onChange={(e) => setEditing({ ...editing, category: e.target.value })} required>
+                  {SHOP_CATS.map((c) => <option key={c} value={c}>{catLabel(c)}</option>)}
+                </select>
+              ) : (
+                <input className="mt-1 w-full rounded-lg border px-2 py-2 text-sm text-slate-900" value={editing.category} onChange={(e) => setEditing({ ...editing, category: e.target.value })} />
+              )}
+            </label>
+            <label className="block text-xs font-semibold text-slate-600">{t("amount")} (₹)
+              <input type="number" step="0.01" className="mt-1 w-full rounded-lg border px-2 py-2 text-sm text-slate-900" value={editing.amount} onChange={(e) => setEditing({ ...editing, amount: e.target.value })} required />
+            </label>
+            {editing.kind === "sale" && (
+              <label className="block text-xs font-semibold text-slate-600">{t("profit_on_sale")} (₹)
+                <input type="number" step="0.01" className="mt-1 w-full rounded-lg border px-2 py-2 text-sm text-slate-900" value={editing.profit} onChange={(e) => setEditing({ ...editing, profit: e.target.value })} placeholder={editing.hadNullProfit ? t("leave_blank_keep_empty") : ""} />
+                {editing.hadNullProfit && <span className="mt-0.5 block text-[11px] font-normal text-slate-500">{t("leave_blank_keep_empty")}</span>}
+              </label>
+            )}
+            <label className="block text-xs font-semibold text-slate-600">{t("party")}
+              <input className="mt-1 w-full rounded-lg border px-2 py-2 text-sm text-slate-900" value={editing.party} onChange={(e) => setEditing({ ...editing, party: e.target.value })} />
+            </label>
+            <div className="flex gap-2 pt-2">
+              <button type="button" className="flex-1 rounded-xl border px-3 py-2 text-sm font-semibold" onClick={() => { setEditing(null); setListErr(""); }}>{t("cancel")}</button>
+              <button type="submit" className="btn-primary flex-1" disabled={saveEditM.isPending}>{t("save_changes")}</button>
+            </div>
+          </form>
+        </div>
+      )}
+
       <div className="mt-4 grid gap-4 lg:grid-cols-3">
-        {([["sales", sales.data], ["expenses", expenses.data]] as const).map(([title, rows]) => (
-          <section key={title} className="card"><h2 className="font-bold">{t(title)}</h2>
-            {rows?.slice(0, 12).map((r: any) => <p key={r.id} className="border-b py-1.5 text-sm">{r.txn_date} · <span className="capitalize">{r.category}</span> · <strong>{inr(r.amount)}</strong> {r.party || ""}</p>)}
-            {!rows?.length && <p className="text-slate-500">{t("loading")}</p>}</section>
-        ))}
-        <section className="card"><h2 className="font-bold">👥 {t("customers")}</h2>
-          {customers.data?.map((c: any) => <p key={c.id} className="border-b py-1.5 text-sm">{c.name} — <strong>{inr(c.balance)}</strong> <span className="text-slate-400">udhaar</span></p>)}
-          <form className="mt-2 flex gap-2" onSubmit={(e) => { e.preventDefault(); api.createCustomer(cust).then(() => qc.invalidateQueries({ queryKey: ["customers"] })); }}>
-            <input className="flex-1 rounded-lg border px-2 py-1.5" placeholder={t("name")} value={cust.name} onChange={(e) => setCust({ ...cust, name: e.target.value })} />
+        <section className="card">
+          <h2 className="font-bold">💰 {t("sales")}</h2>
+          {sales.isLoading ? <p className="mt-2 text-sm text-slate-500">{t("loading")}</p>
+            : (sales.data ?? []).length === 0 ? <p className="mt-2 text-sm text-slate-500">{t("no_entries_yet")}</p>
+            : (sales.data ?? []).map((r: any) => (
+              <div key={r.id} className="border-b py-2 text-sm">
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <span>{r.txn_date} · <span className="capitalize text-slate-600">{r.category}</span></span>
+                  <strong className="text-slate-900">{inr(r.amount)}</strong>
+                </div>
+                <div className="mt-0.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="flex flex-wrap items-center gap-1.5">
+                    {r.profit === null || r.profit === undefined ? (
+                      <span className="rounded bg-amber-100 px-1.5 py-0.5 font-semibold text-amber-900">{t("no_profit_entered")}</span>
+                    ) : Number(r.profit) < 0 ? (
+                      <span className="font-semibold text-red-700">{t("loss_label")}: {inr(r.profit)}</span>
+                    ) : (
+                      <span className="font-semibold text-emerald-700">{t("profit")}: {inr(r.profit)}</span>
+                    )}
+                    {r.party && <span className="text-slate-500">· {r.party}</span>}
+                  </span>
+                  <span className="flex gap-2">
+                    <button type="button" className="text-blue-700 underline" onClick={() => setEditing({
+                      kind: "sale", id: r.id, txn_date: r.txn_date, category: r.category,
+                      amount: String(r.amount), profit: r.profit === null || r.profit === undefined ? "" : String(r.profit),
+                      party: r.party || "", hadNullProfit: r.profit === null || r.profit === undefined,
+                    })}>{t("edit")}</button>
+                    <button type="button" className="text-red-700 underline" onClick={() => deleteEntry("sale", r.id)}>{t("delete")}</button>
+                  </span>
+                </div>
+              </div>
+            ))}
+        </section>
+
+        <section className="card">
+          <h2 className="font-bold">🧾 {t("shop_expenses")}</h2>
+          <p className="text-[11px] text-slate-500">{t("expense_stock_warning")}</p>
+          {expenses.isLoading ? <p className="mt-2 text-sm text-slate-500">{t("loading")}</p>
+            : (expenses.data ?? []).length === 0 ? <p className="mt-2 text-sm text-slate-500">{t("no_entries_yet")}</p>
+            : (expenses.data ?? []).map((r: any) => (
+              <div key={r.id} className="border-b py-2 text-sm">
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <span>{r.txn_date} · <span className="capitalize">{catLabel(r.category)}</span></span>
+                  <strong className="text-amber-800">{inr(r.amount)}</strong>
+                </div>
+                <div className="mt-0.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-slate-500">{r.party || "—"}</span>
+                  <span className="flex gap-2">
+                    <button type="button" className="text-blue-700 underline" onClick={() => setEditing({
+                      kind: "expense", id: r.id, txn_date: r.txn_date,
+                      category: SHOP_CATS.includes(r.category) ? r.category : "other",
+                      amount: String(r.amount), profit: "", party: r.party || "",
+                    })}>{t("edit")}</button>
+                    <button type="button" className="text-red-700 underline" onClick={() => deleteEntry("expense", r.id)}>{t("delete")}</button>
+                  </span>
+                </div>
+              </div>
+            ))}
+        </section>
+
+        <section className="card">
+          <h2 className="font-bold">👥 {t("customers")}</h2>
+          {customers.isLoading ? <p className="mt-2 text-sm text-slate-500">{t("loading")}</p>
+            : (customers.data ?? []).length === 0 ? <p className="mt-2 text-sm text-slate-500">{t("no_entries_yet")}</p>
+            : customers.data?.map((c: any) => (
+              <p key={c.id} className="border-b py-1.5 text-sm">{c.name} — <strong>{inr(c.balance)}</strong> <span className="text-slate-400">udhaar</span></p>
+            ))}
+          {custErr && <p role="alert" className="mt-2 text-xs text-red-700">⛔ {custErr}</p>}
+          <form className="mt-2 flex gap-2" onSubmit={(e) => {
+            e.preventDefault(); setCustErr("");
+            if (!cust.name.trim()) return;
+            api.createCustomer(cust).then(() => { setCust({ name: "", phone: "" }); qc.invalidateQueries({ queryKey: ["customers"] }); }).catch((err: any) => setCustErr(err.message));
+          }}>
+            <input className="flex-1 rounded-lg border px-2 py-1.5 text-sm" placeholder={t("name")} value={cust.name} onChange={(e) => setCust({ ...cust, name: e.target.value })} />
             <button className="btn-primary !py-1.5">{t("add")}</button>
           </form>
         </section>

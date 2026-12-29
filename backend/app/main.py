@@ -45,6 +45,11 @@ async def lifespan(_app: FastAPI):
                 if "auto_pay_limit" not in bcols:
                     with engine.begin() as conn:
                         conn.execute(text("ALTER TABLE businesses ADD COLUMN auto_pay_limit FLOAT DEFAULT 0.0"))
+            if "sales" in insp.get_table_names():
+                salcols = {c["name"] for c in insp.get_columns("sales")}
+                if "profit" not in salcols:
+                    with engine.begin() as conn:
+                        conn.execute(text("ALTER TABLE sales ADD COLUMN profit FLOAT"))
         except Exception as exc:
             logging.getLogger("munim").warning("sqlite column check skipped: %s", exc)
     yield

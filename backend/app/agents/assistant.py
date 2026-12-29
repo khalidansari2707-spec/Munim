@@ -10,8 +10,9 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.engines import audit as audit_engine
+from app.engines.earnings import earnings_summary
 from app.engines.verification import budget_status
-from app.models.business import Expense, Invoice, Payment, Sale, Supplier, VerificationResult
+from app.models.business import Invoice, Payment, Supplier, VerificationResult
 
 
 def llm_mode() -> str:
@@ -20,12 +21,20 @@ def llm_mode() -> str:
     return f"{s.llm_provider} (configured)" if s.llm_api_key else "rule_based (offline, no LLM key)"
 
 
+def _detect_period(t: str) -> str:
+    if any(k in t for k in ["today", "aaj", "आज"]):
+        return "today"
+    if any(k in t for k in ["this week", "is week", "is hafte", "is hafty", "आठवड", "हफ्त", "हफ़्त"]):
+        return "week"
+    if any(k in t for k in ["this month", "is mahine", "mahina", "महीन", "महिन्", "महिन"]):
+        return "month"
+    return "all"
+
+
 def answer(db: Session, business_id: str, text: str, lang: str = "en") -> dict:
     t = text.lower()
     intent, reply, actions = "help", "", []
     bs = budget_status(db, business_id)
-
-    weekly_spend = float(db.scalar(select(func.coalesce(func.sum(Expense.amount), 0)).where(Expense.business_id == business_id)) or 0)
 
     inv_match = re.search(r"\b([A-Za-z]{2,}-?[A-Za-z]?\d+)\b", text)
     explain_words = ["kyun", "kyon", "why", "hold", "block", "रुका", "रोक", "थांब", "explain", "samjhao", "बताओ", "सांग"]
@@ -82,11 +91,29 @@ def answer(db: Session, business_id: str, text: str, lang: str = "en") -> dict:
         reply = "Recent invoices:\n" + "\n".join(
             f"{i.invoice_number or i.id[:8]} — ₹{i.total_amount:,.0f} — {i.status}" for i in invs) if invs else "Abhi koi invoice upload nahi hua." if lang == "hi" else "No invoices uploaded yet — upload one from the Invoices page."
         actions = [{"label": "Open Invoices", "path": "/invoices"}]
-    elif any(k in t for k in ["sales", "revenue", "profit", "kamai", "नफा", "विक्री"]):
-        sal = float(db.scalar(select(func.coalesce(func.sum(Sale.amount), 0)).where(Sale.business_id == business_id)) or 0)
+    elif any(k in t for k in ["sales", "sale", "revenue", "profit", "earning", "earnings", "kamai", "कमाई", "उत्पन्न", "नफा", "विक्री", "बिक्री"]):
+        period = _detect_period(t)
+        es = earnings_summary(db, business_id, period=period)
         intent = "sales_profit"
-        reply = (f"Kul bikri: ₹{sal:,.0f}. Kharch: ₹{weekly_spend:,.0f}. Napha (sales-expenses): ₹{sal - weekly_spend:,.0f}." if lang == "hi" else
-                 f"Total sales: ₹{sal:,.0f}. Expenses: ₹{weekly_spend:,.0f}. Profit: ₹{sal - weekly_spend:,.0f}.")
+        miss_note_en = f" ({es['sales_without_profit_count']} sale(s) have no profit entered.)" if es["sales_without_profit_count"] else ""
+        miss_note_hi = f" ({es['sales_without_profit_count']} bikri mein profit darj nahi hai.)" if es["sales_without_profit_count"] else ""
+        miss_note_mr = f" ({es['sales_without_profit_count']} विक्रीत नफा नोंदवलेला नाही.)" if es["sales_without_profit_count"] else ""
+        period_lbl = {"today": "Today (IST)", "week": "This week (IST)", "month": "This month (IST)", "all": "All time"}[period]
+        if lang == "hi":
+            reply = (f"{period_lbl} — Kul bikri: ₹{es['total_sales']:,.2f}. "
+                     f"Bikri se profit: ₹{es['total_sale_profit']:,.2f}. "
+                     f"Dukaan kharch: ₹{es['total_expenses']:,.2f}. "
+                     f"Net earning: ₹{es['net_earning']:,.2f}.{miss_note_hi}")
+        elif lang == "mr":
+            reply = (f"{period_lbl} — एकूण विक्री: ₹{es['total_sales']:,.2f}. "
+                     f"विक्रीतून नफा: ₹{es['total_sale_profit']:,.2f}. "
+                     f"दुकान खर्च: ₹{es['total_expenses']:,.2f}. "
+                     f"निव्वळ कमाई: ₹{es['net_earning']:,.2f}.{miss_note_mr}")
+        else:
+            reply = (f"{period_lbl} — Total sale: ₹{es['total_sales']:,.2f}. "
+                     f"Profit from sales: ₹{es['total_sale_profit']:,.2f}. "
+                     f"Shop expenses: ₹{es['total_expenses']:,.2f}. "
+                     f"Net earning: ₹{es['net_earning']:,.2f}.{miss_note_en}")
         actions = [{"label": "Open Analytics", "path": "/analytics"}]
     elif any(k in t for k in ["hello", "hi", "namaste", "नमस्कार", "नमस्ते"]):
         intent = "greeting"

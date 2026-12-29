@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
@@ -5,7 +6,7 @@ import { Bar, BarChart, CartesianGrid, Cell, Pie, PieChart, ResponsiveContainer,
 import { api } from "../api/client";
 import { useAuth } from "../store/auth";
 
-export const inr = (n: any) => "₹" + Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 0 });
+export const inr = (n: any) => "₹" + Number(n || 0).toLocaleString("en-IN", { maximumFractionDigits: 2 });
 const COLORS = ["#059669", "#0d9488", "#f59e0b", "#2563eb", "#dc2626", "#7c3aed", "#db2777", "#0891b2"];
 
 export const statusChip = (s: string) =>
@@ -14,43 +15,103 @@ export const statusChip = (s: string) =>
   s === "on_hold" || s === "held" ? "bg-amber-100 text-amber-900" :
   s === "pending_approval" ? "bg-blue-100 text-blue-900" : "bg-slate-100 text-slate-800";
 
+type Period = "today" | "week" | "month";
+
 export default function Dashboard() {
   const { t } = useTranslation();
   const { user } = useAuth();
-  const summary = useQuery({ queryKey: ["summary"], queryFn: api.summary });
+  const [period, setPeriod] = useState<Period>("week");
+  const summary = useQuery({ queryKey: ["summary", period], queryFn: () => api.summary(period) });
   const budget = useQuery({ queryKey: ["budget"], queryFn: api.budgetStatus });
   const invoices = useQuery({ queryKey: ["invoices"], queryFn: () => api.invoices() });
   const spend = useQuery({ queryKey: ["spend"], queryFn: api.weeklySpend });
-  const pnl = useQuery({ queryKey: ["pnl"], queryFn: api.pnl });
+  const pnl = useQuery({ queryKey: ["pnl", period], queryFn: () => api.pnl(period) });
   const alerts = useQuery({ queryKey: ["alerts"], queryFn: api.alerts });
   const b = budget.data;
   const pct = b?.configured ? Math.min(100, (b.used / b.limit) * 100) : 0;
   const catData = Object.entries(pnl.data?.expenses_by_category ?? {}).map(([name, value]) => ({ name, value }));
+  const netVal = Number(summary.data?.net_earning ?? 0);
+  const missingProfit = Number(summary.data?.sales_without_profit_count ?? 0);
+  const pendingCount = Number(summary.data?.pending_approvals ?? 0);
 
   const Stat = ({ label, value, sub, grad }: any) => (
-    <div className={`rounded-2xl p-5 text-white shadow-soft bg-gradient-to-br ${grad}`}>
-      <p className="text-sm text-white/80">{label}</p><p className="mt-1 text-3xl font-extrabold">{value}</p>{sub && <p className="text-xs text-white/70">{sub}</p>}
+    <div className={`rounded-2xl p-4 sm:p-5 text-white shadow-soft bg-gradient-to-br ${grad}`}>
+      <p className="text-sm text-white/85">{label}</p>
+      <p className="mt-1 text-2xl sm:text-3xl font-extrabold break-words">{value}</p>
+      {sub && <p className="mt-0.5 text-xs text-white/80">{sub}</p>}
     </div>
   );
 
+  const periods: { id: Period; label: string }[] = [
+    { id: "today", label: t("period_today") },
+    { id: "week", label: t("period_week") },
+    { id: "month", label: t("period_month") },
+  ];
+
   return (
-    <main className="mx-auto max-w-7xl p-4">
+    <main className="mx-auto max-w-7xl p-3 sm:p-4">
       <div className="flex flex-wrap items-end justify-between gap-2">
         <div>
-          <h1 className="text-2xl font-extrabold">{t("welcome")}, {user?.full_name} 👋</h1>
+          <h1 className="text-xl sm:text-2xl font-extrabold">{t("welcome")}, {user?.full_name} 👋</h1>
           <p className="text-sm text-slate-500">{t("dashboard_sub")}</p>
         </div>
-        <div className="flex gap-2">
+        <div className="flex flex-wrap gap-2">
           <Link className="btn-primary" to="/invoices">🧾 {t("upload_invoice")}</Link>
           <Link className="btn-ghost" to="/assistant">🤖 {t("ask_one")}</Link>
         </div>
       </div>
 
-      <div className="mt-4 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
-        <Stat label={t("sales")} value={inr(summary.data?.total_sales)} grad="from-emerald-500 to-teal-600" />
-        <Stat label={t("expenses")} value={inr(summary.data?.total_expenses)} grad="from-amber-500 to-orange-600" />
-        <Stat label={t("profit")} value={inr(summary.data?.profit)} grad="from-blue-500 to-indigo-600" />
-        <Stat label={t("pending_approvals")} value={summary.data?.pending_approvals ?? 0} sub={`${t("mock_paid")}: ${inr(summary.data?.mock_paid_total)}`} grad="from-violet-500 to-purple-700" />
+      {/* Period toggle (IST) */}
+      <div className="mt-4 flex flex-wrap items-center justify-between gap-2">
+        <div className="inline-flex rounded-xl bg-white p-1 shadow-sm border" role="tablist" aria-label="Earnings period (IST)">
+          {periods.map((p) => (
+            <button
+              key={p.id}
+              type="button"
+              role="tab"
+              aria-selected={period === p.id}
+              onClick={() => setPeriod(p.id)}
+              className={`rounded-lg px-3 py-1.5 text-sm font-semibold transition ${
+                period === p.id ? "bg-emerald-700 text-white shadow" : "text-slate-600 hover:bg-slate-100"
+              }`}
+            >
+              {p.label}
+            </button>
+          ))}
+        </div>
+        <span className="text-xs font-medium text-slate-500">
+          {summary.data?.date_from && summary.data?.date_to
+            ? `${summary.data.date_from}${summary.data.date_from !== summary.data.date_to ? ` → ${summary.data.date_to}` : ""} (${t("ist_label")})`
+            : t("ist_label")}
+        </span>
+      </div>
+
+      {/* 4 Real Earnings Cards */}
+      <div className="mt-3 grid gap-3 sm:gap-4 grid-cols-1 sm:grid-cols-2 xl:grid-cols-4">
+        <Stat label={t("total_sale")} value={inr(summary.data?.total_sales)} grad="from-emerald-500 to-teal-600" />
+        <Stat label={t("profit_from_sales")} value={inr(summary.data?.total_sale_profit)} grad="from-sky-500 to-blue-600" />
+        <Stat label={t("shop_expenses")} value={inr(summary.data?.total_expenses)} sub={t("shop_expenses_only")} grad="from-amber-500 to-orange-600" />
+        <Stat
+          label={t("net_earning")}
+          value={inr(netVal)}
+          sub={`${t("profit_from_sales")} − ${t("shop_expenses")}`}
+          grad={netVal < 0 ? "from-rose-600 to-red-700" : "from-violet-600 to-indigo-700"}
+        />
+      </div>
+
+      {/* Missing-profit warning & Pending Approvals strip */}
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
+        {missingProfit > 0 ? (
+          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900" role="status">
+            <span>⚠️ {t("missing_profit_note", { count: missingProfit })}</span>
+            <Link to="/books" className="font-semibold underline hover:text-amber-950">{t("add_profit_link")} →</Link>
+          </div>
+        ) : <div />}
+        <Link to="/payments" className="flex items-center gap-2 rounded-xl border bg-white px-3 py-2 text-sm shadow-sm hover:bg-slate-50">
+          <span>⏳ {t("pending_approvals")}: <strong>{pendingCount}</strong></span>
+          <span className="text-slate-300">|</span>
+          <span className="text-slate-600">{t("mock_paid")}: <strong>{inr(summary.data?.mock_paid_total)}</strong></span>
+        </Link>
       </div>
 
       {alerts.data?.alerts?.length > 0 && (
@@ -79,19 +140,28 @@ export default function Dashboard() {
           </div>
           <p className="mt-1 text-xs text-slate-500">{Math.round(pct)}% {t("used")} · {b?.allow_override ? t("override_on") : t("override_off")}</p>
           <div className="mt-4 h-56">
-            <h3 className="mb-1 text-sm font-semibold text-slate-600">{t("weekly_spend_chart")}</h3>
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={spend.data ?? []}>
-                <CartesianGrid strokeDasharray="3 3" /><XAxis dataKey="week_start" tick={{ fontSize: 11 }} /><YAxis tick={{ fontSize: 11 }} /><Tooltip formatter={(v: any) => inr(v)} />
-                <Bar dataKey="amount" fill="#059669" radius={[6, 6, 0, 0]} name={t("expenses")} />
-              </BarChart>
-            </ResponsiveContainer>
+            <h3 className="mb-1 text-sm font-semibold text-slate-600">{t("shop_expenses")} — {t("weekly_spend_chart")}</h3>
+            {spend.isLoading ? (
+              <p className="pt-8 text-center text-sm text-slate-500">{t("loading")}</p>
+            ) : (spend.data ?? []).length ? (
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={spend.data ?? []}>
+                  <CartesianGrid strokeDasharray="3 3" /><XAxis dataKey="week_start" tick={{ fontSize: 11 }} /><YAxis tick={{ fontSize: 11 }} /><Tooltip formatter={(v: any) => inr(v)} />
+                  <Bar dataKey="amount" fill="#059669" radius={[6, 6, 0, 0]} name={t("shop_expenses")} />
+                </BarChart>
+              </ResponsiveContainer>
+            ) : (
+              <p className="pt-8 text-center text-sm text-slate-500">{t("no_entries_yet")}</p>
+            )}
           </div>
         </section>
 
         <section className="card" aria-label="expenses by category">
           <h2 className="font-bold">🍩 {t("expenses_by_category")}</h2>
-          {catData.length ? (
+          <p className="text-xs text-slate-500">{t("shop_expenses_only")}</p>
+          {pnl.isLoading ? (
+            <p className="mt-4 text-sm text-slate-500">{t("loading")}</p>
+          ) : catData.length ? (
             <div className="h-64">
               <ResponsiveContainer width="100%" height="100%">
                 <PieChart>
@@ -102,7 +172,7 @@ export default function Dashboard() {
                 </PieChart>
               </ResponsiveContainer>
             </div>
-          ) : <p className="mt-2 text-slate-500">{t("loading")}</p>}
+          ) : <p className="mt-4 text-sm text-slate-500">{t("no_entries_yet")}</p>}
         </section>
       </div>
 
@@ -111,7 +181,7 @@ export default function Dashboard() {
           <h2 className="font-bold">🧾 {t("recent_invoices")}</h2>
           <Link className="text-emerald-700 underline" to="/invoices">{t("view_all")}</Link>
         </div>
-        {invoices.isLoading && <p>{t("loading")}</p>}
+        {invoices.isLoading && <p className="mt-2 text-sm text-slate-500">{t("loading")}</p>}
         <ul className="mt-2 divide-y">
           {(invoices.data ?? []).slice(0, 6).map((i: any) => (
             <li key={i.id}>
@@ -122,7 +192,7 @@ export default function Dashboard() {
               </Link>
             </li>
           ))}
-          {invoices.data?.length === 0 && <li className="py-2 text-slate-500">{t("no_invoices")}</li>}
+          {!invoices.isLoading && invoices.data?.length === 0 && <li className="py-2 text-slate-500">{t("no_invoices")}</li>}
         </ul>
       </section>
     </main>

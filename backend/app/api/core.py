@@ -10,13 +10,23 @@ from sqlalchemy.orm import Session
 from app.api.deps import get_current_user, require_owner
 from app.database.session import get_db, new_uuid, utcnow
 from app.engines import audit as audit_engine
+from app.engines.earnings import (
+    SHOP_EXPENSE_CATEGORIES,
+    earnings_summary,
+    normalize_expense_category,
+    period_bounds_ist,
+    weekly_supplier_payments,
+)
 from app.engines.verification import account_fingerprint, budget_status
 from app.models.business import (
     AuditLog, Budget, Customer, Expense, POItem, PurchaseOrder, Sale,
     Supplier, SupplierBankAccount,
 )
 from app.models.user import User
-from app.schemas.core import BankAccountIn, BudgetIn, CustomerIn, MoneyIn, POIn, StaffIn, SupplierIn
+from app.schemas.core import (
+    BankAccountIn, BudgetIn, CustomerIn, ExpenseIn, ExpenseUpdate,
+    MoneyIn, POIn, SaleIn, SaleUpdate, StaffIn, SupplierIn,
+)
 
 router = APIRouter(tags=["core"])
 
@@ -225,28 +235,157 @@ def put_weekly_budget(body: BudgetIn, user: User = Depends(require_owner), db: S
     return budget_status(db, user.business_id)
 
 
-def _money_router(prefix, model):
-    r = APIRouter(tags=[prefix])
-
-    @r.get(f"/{prefix}")
-    def lst(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-        rows = db.scalars(select(model).where(model.business_id == user.business_id)
-                          .order_by(model.txn_date.desc())).all()
-        return [{"id": x.id, "txn_date": str(x.txn_date), "category": x.category, "amount": x.amount,
-                 "party": x.party, "notes": x.notes, "payment_mode": x.payment_mode} for x in rows]
-
-    @r.post(f"/{prefix}", status_code=201)
-    def create(body: MoneyIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-        row = model(id=new_uuid(), business_id=user.business_id, txn_date=body.txn_date, category=body.category,
-                    amount=body.amount, party=body.party, notes=body.notes, payment_mode=body.payment_mode)
-        db.add(row); db.commit(); db.refresh(row)
-        return {"id": row.id, "amount": row.amount}
-
-    return r
+def _expense_out(x: Expense) -> dict:
+    return {
+        "id": x.id, "txn_date": str(x.txn_date), "category": x.category,
+        "amount": float(x.amount), "party": x.party, "notes": x.notes,
+        "payment_mode": x.payment_mode,
+    }
 
 
-router.include_router(_money_router("expenses", Expense))
-router.include_router(_money_router("sales", Sale))
+def _sale_out(x: Sale) -> dict:
+    return {
+        "id": x.id, "txn_date": str(x.txn_date), "category": x.category,
+        "amount": float(x.amount),
+        "profit": float(x.profit) if x.profit is not None else None,
+        "party": x.party, "notes": x.notes, "payment_mode": x.payment_mode,
+    }
+
+
+@router.get("/expenses/categories")
+def expense_categories():
+    return list(SHOP_EXPENSE_CATEGORIES)
+
+
+@router.get("/expenses")
+def list_expenses(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    rows = db.scalars(select(Expense).where(Expense.business_id == user.business_id)
+                      .order_by(Expense.txn_date.desc(), Expense.created_at.desc())).all()
+    return [_expense_out(x) for x in rows]
+
+
+@router.post("/expenses", status_code=201)
+def create_expense(body: ExpenseIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    row = Expense(
+        id=new_uuid(), business_id=user.business_id, txn_date=body.txn_date,
+        category=body.category, amount=body.amount, party=body.party,
+        notes=body.notes, payment_mode=body.payment_mode,
+    )
+    db.add(row); db.flush()
+    audit_engine.log(
+        db, user.business_id, user.email, "expense.created",
+        f"Shop expense added: {row.category} ₹{row.amount:,.2f} on {row.txn_date}"
+        + (f" ({row.party})" if row.party else "") + ".",
+        "expense", row.id, _expense_out(row),
+    )
+    db.commit(); db.refresh(row)
+    return _expense_out(row)
+
+
+@router.put("/expenses/{eid}")
+def update_expense(eid: str, body: ExpenseUpdate, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    row = _own(db, Expense, eid, user.business_id)
+    before = _expense_out(row)
+    data = body.model_dump(exclude_unset=True)
+    if "category" in data and data["category"] is not None:
+        data["category"] = normalize_expense_category(data["category"])
+    for k, v in data.items():
+        if v is not None or k in ("party", "notes", "payment_mode"):
+            setattr(row, k, v)
+    db.flush()
+    after = _expense_out(row)
+    audit_engine.log(
+        db, user.business_id, user.email, "expense.updated",
+        f"Shop expense updated: {before['category']} ₹{before['amount']:,.2f} → {after['category']} ₹{after['amount']:,.2f}.",
+        "expense", row.id, {"before": before, "after": after},
+    )
+    db.commit(); db.refresh(row)
+    return after
+
+
+@router.delete("/expenses/{eid}")
+def delete_expense(eid: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    row = _own(db, Expense, eid, user.business_id)
+    snap = _expense_out(row)
+    db.delete(row)
+    audit_engine.log(
+        db, user.business_id, user.email, "expense.deleted",
+        f"Shop expense deleted: {snap['category']} ₹{snap['amount']:,.2f} on {snap['txn_date']}.",
+        "expense", eid, snap,
+    )
+    db.commit()
+    return {"deleted": True, "id": eid}
+
+
+@router.get("/sales")
+def list_sales(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    rows = db.scalars(select(Sale).where(Sale.business_id == user.business_id)
+                      .order_by(Sale.txn_date.desc(), Sale.created_at.desc())).all()
+    return [_sale_out(x) for x in rows]
+
+
+@router.post("/sales", status_code=201)
+def create_sale(body: SaleIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    row = Sale(
+        id=new_uuid(), business_id=user.business_id, txn_date=body.txn_date,
+        category=(body.category or "general").strip() or "general",
+        amount=body.amount, profit=body.profit, party=body.party,
+        notes=body.notes, payment_mode=body.payment_mode,
+    )
+    db.add(row); db.flush()
+    audit_engine.log(
+        db, user.business_id, user.email, "sale.created",
+        f"Sale added: ₹{row.amount:,.2f} (profit ₹{row.profit:,.2f}) on {row.txn_date}"
+        + (f" ({row.party})" if row.party else "") + ".",
+        "sale", row.id, _sale_out(row),
+    )
+    db.commit(); db.refresh(row)
+    return _sale_out(row)
+
+
+@router.put("/sales/{sid}")
+def update_sale(sid: str, body: SaleUpdate, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    row = _own(db, Sale, sid, user.business_id)
+    before = _sale_out(row)
+    data = body.model_dump(exclude_unset=True)
+    new_amount = data.get("amount", row.amount)
+    new_profit = data.get("profit", row.profit) if "profit" in data else row.profit
+    if new_profit is not None and new_profit > new_amount:
+        raise HTTPException(422, "Profit cannot exceed the sale amount.")
+    for k, v in data.items():
+        if k == "category" and v is not None:
+            setattr(row, k, v.strip() or "general")
+        elif k == "profit":
+            # Allow owner to keep legacy sale profit as NULL, or set/update a numeric value
+            setattr(row, k, v)
+        elif v is not None or k in ("party", "notes", "payment_mode"):
+            setattr(row, k, v)
+    db.flush()
+    after = _sale_out(row)
+    bp = "none" if before["profit"] is None else f"₹{before['profit']:,.2f}"
+    ap = "none" if after["profit"] is None else f"₹{after['profit']:,.2f}"
+    audit_engine.log(
+        db, user.business_id, user.email, "sale.updated",
+        f"Sale updated: ₹{before['amount']:,.2f} (profit {bp}) → ₹{after['amount']:,.2f} (profit {ap}).",
+        "sale", row.id, {"before": before, "after": after},
+    )
+    db.commit(); db.refresh(row)
+    return after
+
+
+@router.delete("/sales/{sid}")
+def delete_sale(sid: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    row = _own(db, Sale, sid, user.business_id)
+    snap = _sale_out(row)
+    db.delete(row)
+    pf = "none" if snap["profit"] is None else f"₹{snap['profit']:,.2f}"
+    audit_engine.log(
+        db, user.business_id, user.email, "sale.deleted",
+        f"Sale deleted: ₹{snap['amount']:,.2f} (profit {pf}) on {snap['txn_date']}.",
+        "sale", sid, snap,
+    )
+    db.commit()
+    return {"deleted": True, "id": sid}
 
 
 @router.get("/customers")
@@ -310,62 +449,92 @@ def dashboard_alerts(user: User = Depends(get_current_user), db: Session = Depen
 
 
 @router.get("/analytics/summary")
-def analytics_summary(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+def analytics_summary(
+    period: str = Query("all", pattern="^(today|week|month|all)$"),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
     biz = user.business_id
-    exp = db.scalar(select(func.coalesce(func.sum(Expense.amount), 0)).where(Expense.business_id == biz)) or 0
-    sal = db.scalar(select(func.coalesce(func.sum(Sale.amount), 0)).where(Sale.business_id == biz)) or 0
-    inv_count = db.scalar(select(func.count()).select_from(Supplier).where(Supplier.business_id == biz)) or 0
+    es = earnings_summary(db, biz, period=period)
+    sup_count = db.scalar(select(func.count()).select_from(Supplier).where(Supplier.business_id == biz)) or 0
     from app.models.business import Invoice, Payment
     pending = db.scalar(select(func.count()).select_from(Payment).where(
         Payment.business_id == biz, Payment.status == "pending_approval")) or 0
     paid = db.scalar(select(func.coalesce(func.sum(Invoice.total_amount), 0)).where(
         Invoice.business_id == biz, Invoice.status == "paid_mock")) or 0
-    return {"total_sales": float(sal), "total_expenses": float(exp), "profit": round(float(sal) - float(exp), 2),
-            "suppliers": int(inv_count), "pending_approvals": int(pending), "mock_paid_total": float(paid)}
+    return {
+        **es,
+        "suppliers": int(sup_count),
+        "pending_approvals": int(pending),
+        "mock_paid_total": float(paid),
+    }
 
 
 @router.get("/analytics/weekly-spend")
 def weekly_spend(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Shop running expenses only, grouped by week (Monday start)."""
     rows = db.execute(select(Expense.txn_date, func.sum(Expense.amount)).where(Expense.business_id == user.business_id)
                       .group_by(Expense.txn_date)).all()
     weeks: dict[str, float] = {}
     for d, amt in rows:
         ws = d - timedelta(days=d.weekday())
-        weeks[str(ws)] = weeks.get(str(ws), 0) + float(amt or 0)
+        weeks[str(ws)] = round(weeks.get(str(ws), 0.0) + float(amt or 0), 2)
     return [{"week_start": k, "amount": round(v, 2)} for k, v in sorted(weeks.items())]
 
 
 @router.get("/analytics/pnl")
-def pnl(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    s = analytics_summary(user=user, db=db)
-    cats = db.execute(select(Expense.category, func.sum(Expense.amount)).where(Expense.business_id == user.business_id)
-                      .group_by(Expense.category)).all()
-    return {**s, "expenses_by_category": {c: float(a or 0) for c, a in cats}}
+def pnl(
+    period: str = Query("all", pattern="^(today|week|month|all)$"),
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    s = analytics_summary(period=period, user=user, db=db)
+    date_from, date_to = period_bounds_ist(period)
+    stmt = select(Expense.category, func.sum(Expense.amount)).where(Expense.business_id == user.business_id)
+    if date_from is not None:
+        stmt = stmt.where(Expense.txn_date >= date_from)
+    if date_to is not None:
+        stmt = stmt.where(Expense.txn_date <= date_to)
+    cats = db.execute(stmt.group_by(Expense.category)).all()
+    return {**s, "expenses_by_category": {c: round(float(a or 0), 2) for c, a in cats}}
 
 
 @router.get("/analytics/cashflow")
 def cashflow(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    """CASHFLOW TWIN (basic): 4-week projection from recent weekly averages."""
+    """CASHFLOW TWIN: 4-week projection counting shop expenses AND supplier payments as money going out."""
     ws = weekly_spend(user=user, db=db)
-    avg_sale = (sum(x["amount"] for x in ws) / len(ws)) if ws else 0
-    # sales weekly
+    sup_weeks = weekly_supplier_payments(db, user.business_id)
     rows = db.execute(select(Sale.txn_date, func.sum(Sale.amount)).where(Sale.business_id == user.business_id)
                       .group_by(Sale.txn_date)).all()
     sweeks: dict[str, float] = {}
     for d, amt in rows:
         key = str(d - timedelta(days=d.weekday()))
-        sweeks[key] = sweeks.get(key, 0) + float(amt or 0)
-    avg_exp = (sum(x["amount"] for x in ws) / len(ws)) if ws else 0
-    avg_sal = (sum(sweeks.values()) / len(sweeks)) if sweeks else 0
+        sweeks[key] = round(sweeks.get(key, 0.0) + float(amt or 0), 2)
+    avg_shop_exp = (sum(x["amount"] for x in ws) / len(ws)) if ws else 0.0
+    avg_sup_pay = (sum(sup_weeks.values()) / len(sup_weeks)) if sup_weeks else 0.0
+    avg_outflow = avg_shop_exp + avg_sup_pay
+    avg_sal = (sum(sweeks.values()) / len(sweeks)) if sweeks else 0.0
     projection, bal = [], 0.0
     bs = budget_status(db, user.business_id)
     for i in range(4):
-        bal = round(bal + avg_sal - avg_exp, 2)
-        projection.append({"week_offset": i + 1, "projected_sales": round(avg_sal, 2),
-                           "projected_expenses": round(avg_exp, 2), "projected_balance": bal,
-                           "low_liquidity_warning": bal < 0})
-    return {"weekly_avg_sales": round(avg_sal, 2), "weekly_avg_expenses": round(avg_exp, 2),
-            "budget": bs, "projection": projection}
+        bal = round(bal + avg_sal - avg_outflow, 2)
+        projection.append({
+            "week_offset": i + 1,
+            "projected_sales": round(avg_sal, 2),
+            "projected_shop_expenses": round(avg_shop_exp, 2),
+            "projected_supplier_payments": round(avg_sup_pay, 2),
+            "projected_expenses": round(avg_outflow, 2),
+            "projected_balance": bal,
+            "low_liquidity_warning": bal < 0,
+        })
+    return {
+        "weekly_avg_sales": round(avg_sal, 2),
+        "weekly_avg_shop_expenses": round(avg_shop_exp, 2),
+        "weekly_avg_supplier_payments": round(avg_sup_pay, 2),
+        "weekly_avg_expenses": round(avg_outflow, 2),
+        "budget": bs,
+        "projection": projection,
+    }
 
 
 @router.get("/audit")
