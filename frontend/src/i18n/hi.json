@@ -211,5 +211,19 @@
   "replay_steps": "स्टेप्स फिर देखें",
   "close": "बंद करें",
   "auto_paid_badge": "AUTO-PAY",
-  "manual_paid_badge": "मैनुअल"
+  "manual_paid_badge": "मैनुअल",
+  "total_purchase": "कुल खरीद",
+  "purchase_breakdown": "भुगतान सप्लायर बिल {{paid}} + नकद {{cash}}",
+  "shop_expense_single": "दुकान खर्च",
+  "profit_from_sale": "बिक्री से लाभ",
+  "net_earning_formula": "बिक्री लाभ − दुकान खर्च (खरीद शामिल नहीं)",
+  "net_cash": "नेट कैश",
+  "net_cash_formula": "बिक्री − खरीद − दुकान खर्च",
+  "supplier_dues": "सप्लायर बकाया",
+  "supplier_dues_sub": "बिना भुगतान बिल (अब तक, अस्वीकृत/ब्लॉक छोड़कर)",
+  "cash_purchase": "नकद खरीद",
+  "cash_purchases": "नकद खरीद",
+  "cash_purchase_warning": "ऐप में पहले से भुगतान किए बिल यहाँ न जोड़ें।",
+  "cash_purchase_sub": "सिर्फ ऐप के बाहर नकद स्टॉक खरीद के लिए। यह दुकान खर्च नहीं है और शुद्ध कमाई से नहीं कटता।",
+  "note_label": "नोट"
 }

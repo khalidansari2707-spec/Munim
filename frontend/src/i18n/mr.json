@@ -211,5 +211,19 @@
   "replay_steps": "टप्पे पुन्हा पहा",
   "close": "बंद करा",
   "auto_paid_badge": "AUTO-PAY",
-  "manual_paid_badge": "मॅन्युअल"
+  "manual_paid_badge": "मॅन्युअल",
+  "total_purchase": "एकूण खरेदी",
+  "purchase_breakdown": "भरलेली पुरवठादार बिले {{paid}} + रोख {{cash}}",
+  "shop_expense_single": "दुकान खर्च",
+  "profit_from_sale": "विक्रीतून नफा",
+  "net_earning_formula": "विक्री नफा − दुकान खर्च (खरेदी वगळून)",
+  "net_cash": "निव्वळ रोख",
+  "net_cash_formula": "विक्री − खरेदी − दुकान खर्च",
+  "supplier_dues": "पुरवठादार देणे",
+  "supplier_dues_sub": "न भरलेल्या पावत्या (एकूण, नाकारलेल्या/ब्लॉक वगळून)",
+  "cash_purchase": "रोख खरेदी",
+  "cash_purchases": "रोख खरेदी",
+  "cash_purchase_warning": "अॅपमध्ये आधीच भरलेली बिले येथे जोडू नका.",
+  "cash_purchase_sub": "फक्त अॅपबाहेरच्या रोख स्टॉक खरेदीसाठी. हा दुकान खर्च नाही आणि निव्वळ कमाईतून वजा होत नाही.",
+  "note_label": "नोंद"
 }

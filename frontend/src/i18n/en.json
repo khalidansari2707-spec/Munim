@@ -211,5 +211,19 @@
   "replay_steps": "Replay steps",
   "close": "Close",
   "auto_paid_badge": "AUTO-PAY",
-  "manual_paid_badge": "MANUAL"
+  "manual_paid_badge": "MANUAL",
+  "total_purchase": "Total purchase",
+  "purchase_breakdown": "Paid supplier bills {{paid}} + Cash {{cash}}",
+  "shop_expense_single": "Shop expense",
+  "profit_from_sale": "Profit from sale",
+  "net_earning_formula": "Sale profit − Shop expense (purchases excluded)",
+  "net_cash": "Net cash",
+  "net_cash_formula": "Sale − Purchase − Shop expense",
+  "supplier_dues": "Supplier dues",
+  "supplier_dues_sub": "Unpaid invoices (all time, excludes rejected/blocked)",
+  "cash_purchase": "Cash purchase",
+  "cash_purchases": "Cash purchases",
+  "cash_purchase_warning": "Do not add bills already paid in the app.",
+  "cash_purchase_sub": "Only for cash stock purchases outside the app. This is not a shop expense and is not subtracted from Net earning.",
+  "note_label": "Note"
 }

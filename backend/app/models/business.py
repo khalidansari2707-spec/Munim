@@ -141,6 +141,16 @@ class Sale(TimestampMixin, Base):
     payment_mode: Mapped[str | None] = mapped_column(String(30), nullable=True)
 
 
+class CashPurchase(TimestampMixin, Base):
+    """Manual cash stock purchases NOT paid via the app (never a shop expense)."""
+    __tablename__ = "cash_purchases"
+    business_id: Mapped[str] = mapped_column(String(36), index=True)
+    txn_date: Mapped[date] = mapped_column(Date)
+    party: Mapped[str | None] = mapped_column(String(200), nullable=True)
+    amount: Mapped[float] = mapped_column(Float)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+
 class Payment(TimestampMixin, Base):
     __tablename__ = "payments"
     business_id: Mapped[str] = mapped_column(String(36), index=True)

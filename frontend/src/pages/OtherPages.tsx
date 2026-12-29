@@ -507,26 +507,37 @@ export function BooksPage() {
   const qc = useQueryClient();
   const expenses = useQuery({ queryKey: ["expenses"], queryFn: api.expenses });
   const sales = useQuery({ queryKey: ["sales"], queryFn: api.sales });
+  const cashPurchases = useQuery({ queryKey: ["cashPurchases"], queryFn: api.cashPurchases });
   const customers = useQuery({ queryKey: ["customers"], queryFn: api.customers });
 
-  const [kind, setKind] = useState<"sale" | "expense">("sale");
-  const [f, setF] = useState({ txn_date: istTodayStr(), category: "retail", amount: "", profit: "", party: "" });
+  const [kind, setKind] = useState<"sale" | "expense" | "cash_purchase">("sale");
+  const [f, setF] = useState({ txn_date: istTodayStr(), category: "retail", amount: "", profit: "", party: "", notes: "" });
   const [formErr, setFormErr] = useState("");
   const [okMsg, setOkMsg] = useState("");
   const [listErr, setListErr] = useState("");
 
-  const [editing, setEditing] = useState<{ kind: "sale" | "expense"; id: string; txn_date: string; category: string; amount: string; profit: string; party: string; hadNullProfit?: boolean } | null>(null);
+  const [editing, setEditing] = useState<{
+    kind: "sale" | "expense" | "cash_purchase";
+    id: string;
+    txn_date: string;
+    category: string;
+    amount: string;
+    profit: string;
+    party: string;
+    notes: string;
+    hadNullProfit?: boolean;
+  } | null>(null);
   const [cust, setCust] = useState({ name: "", phone: "" });
   const [custErr, setCustErr] = useState("");
 
-  const switchKind = (next: "sale" | "expense") => {
+  const switchKind = (next: "sale" | "expense" | "cash_purchase") => {
     setKind(next);
     setFormErr("");
     setOkMsg("");
     setF((prev) => ({
       ...prev,
-      category: next === "expense" ? "rent" : "retail",
-      profit: next === "expense" ? "" : prev.profit,
+      category: next === "expense" ? "rent" : next === "sale" ? "retail" : "",
+      profit: next === "sale" ? prev.profit : "",
     }));
   };
 
@@ -547,6 +558,14 @@ export function BooksPage() {
           party: f.party.trim() || null,
         });
       }
+      if (kind === "cash_purchase") {
+        return api.createCashPurchase({
+          txn_date: f.txn_date,
+          party: f.party.trim() || null,
+          amount: amt,
+          notes: f.notes.trim() || null,
+        });
+      }
       if (!f.category) throw new Error(t("category_required_err"));
       return api.createExpense({
         txn_date: f.txn_date,
@@ -559,7 +578,7 @@ export function BooksPage() {
       qc.invalidateQueries();
       setFormErr("");
       setOkMsg(t("saved"));
-      setF((prev) => ({ ...prev, amount: "", profit: "", party: "" }));
+      setF((prev) => ({ ...prev, amount: "", profit: "", party: "", notes: "" }));
     },
     onError: (e: any) => {
       setOkMsg("");
@@ -594,6 +613,14 @@ export function BooksPage() {
           party: editing.party.trim() || null,
         });
       }
+      if (editing.kind === "cash_purchase") {
+        return api.updateCashPurchase(editing.id, {
+          txn_date: editing.txn_date,
+          party: editing.party.trim() || null,
+          amount: amt,
+          notes: editing.notes.trim() || null,
+        });
+      }
       if (!editing.category) throw new Error(t("category_required_err"));
       return api.updateExpense(editing.id, {
         txn_date: editing.txn_date,
@@ -611,11 +638,12 @@ export function BooksPage() {
     onError: (e: any) => setListErr(`${t("save_failed")}: ${e?.message || t("error_generic")}`),
   });
 
-  const deleteEntry = async (entryKind: "sale" | "expense", id: string) => {
+  const deleteEntry = async (entryKind: "sale" | "expense" | "cash_purchase", id: string) => {
     if (!window.confirm(t("confirm_delete_entry"))) return;
     setListErr("");
     try {
       if (entryKind === "sale") await api.deleteSale(id);
+      else if (entryKind === "cash_purchase") await api.deleteCashPurchase(id);
       else await api.deleteExpense(id);
       qc.invalidateQueries();
     } catch (e: any) {
@@ -629,20 +657,29 @@ export function BooksPage() {
     <main className="mx-auto max-w-7xl p-3 sm:p-4">
       <h1 className="text-xl sm:text-2xl font-extrabold">📚 {t("books")}</h1>
 
-      <div className="mt-4 inline-flex rounded-xl bg-white p-1 shadow-sm border" role="tablist" aria-label="Entry type">
+      <div className="mt-4 flex flex-wrap gap-1 rounded-xl bg-white p-1 shadow-sm border w-fit" role="tablist" aria-label="Entry type">
         <button type="button" role="tab" aria-selected={kind === "sale"} onClick={() => switchKind("sale")}
-          className={`rounded-lg px-4 py-2 text-sm font-semibold ${kind === "sale" ? "bg-emerald-700 text-white shadow" : "text-slate-600 hover:bg-slate-100"}`}>
+          className={`rounded-lg px-3.5 py-2 text-sm font-semibold ${kind === "sale" ? "bg-emerald-700 text-white shadow" : "text-slate-600 hover:bg-slate-100"}`}>
           💰 {t("sale")}
         </button>
         <button type="button" role="tab" aria-selected={kind === "expense"} onClick={() => switchKind("expense")}
-          className={`rounded-lg px-4 py-2 text-sm font-semibold ${kind === "expense" ? "bg-amber-600 text-white shadow" : "text-slate-600 hover:bg-slate-100"}`}>
+          className={`rounded-lg px-3.5 py-2 text-sm font-semibold ${kind === "expense" ? "bg-amber-600 text-white shadow" : "text-slate-600 hover:bg-slate-100"}`}>
           🧾 {t("expense")}
+        </button>
+        <button type="button" role="tab" aria-selected={kind === "cash_purchase"} onClick={() => switchKind("cash_purchase")}
+          className={`rounded-lg px-3.5 py-2 text-sm font-semibold ${kind === "cash_purchase" ? "bg-cyan-700 text-white shadow" : "text-slate-600 hover:bg-slate-100"}`}>
+          📦 {t("cash_purchase")}
         </button>
       </div>
 
       {kind === "expense" && (
         <div className="mt-3 rounded-xl border border-amber-300 bg-amber-50 p-3 text-sm text-amber-950" role="note">
           <strong>⚠️ {t("expense_stock_warning")}</strong> {t("expense_stock_sub")}
+        </div>
+      )}
+      {kind === "cash_purchase" && (
+        <div className="mt-3 rounded-xl border border-cyan-300 bg-cyan-50 p-3 text-sm text-cyan-950" role="note">
+          <strong>⚠️ {t("cash_purchase_warning")}</strong> {t("cash_purchase_sub")}
         </div>
       )}
 
@@ -656,16 +693,23 @@ export function BooksPage() {
           <input type="date" className="mt-1 w-full rounded-lg border px-2 py-2 text-sm font-normal text-slate-900" value={f.txn_date} onChange={(e) => setF({ ...f, txn_date: e.target.value })} required />
         </label>
 
+        {kind !== "cash_purchase" && (
+          <label className="text-xs font-semibold text-slate-600">
+            {t("category")}
+            {kind === "expense" ? (
+              <select className="mt-1 w-full rounded-lg border px-2 py-2 text-sm font-normal text-slate-900" value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })} required>
+                <option value="">{t("select_category")}</option>
+                {SHOP_CATS.map((c) => <option key={c} value={c}>{catLabel(c)}</option>)}
+              </select>
+            ) : (
+              <input className="mt-1 w-full rounded-lg border px-2 py-2 text-sm font-normal text-slate-900" placeholder="retail" value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })} />
+            )}
+          </label>
+        )}
+
         <label className="text-xs font-semibold text-slate-600">
-          {t("category")}
-          {kind === "expense" ? (
-            <select className="mt-1 w-full rounded-lg border px-2 py-2 text-sm font-normal text-slate-900" value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })} required>
-              <option value="">{t("select_category")}</option>
-              {SHOP_CATS.map((c) => <option key={c} value={c}>{catLabel(c)}</option>)}
-            </select>
-          ) : (
-            <input className="mt-1 w-full rounded-lg border px-2 py-2 text-sm font-normal text-slate-900" placeholder="retail" value={f.category} onChange={(e) => setF({ ...f, category: e.target.value })} />
-          )}
+          {t("party")}
+          <input className="mt-1 w-full rounded-lg border px-2 py-2 text-sm font-normal text-slate-900" placeholder={t("party")} value={f.party} onChange={(e) => setF({ ...f, party: e.target.value })} />
         </label>
 
         <label className="text-xs font-semibold text-slate-600">
@@ -681,17 +725,19 @@ export function BooksPage() {
           </label>
         )}
 
-        <label className="text-xs font-semibold text-slate-600">
-          {t("party")}
-          <input className="mt-1 w-full rounded-lg border px-2 py-2 text-sm font-normal text-slate-900" placeholder={t("party")} value={f.party} onChange={(e) => setF({ ...f, party: e.target.value })} />
-        </label>
+        {kind === "cash_purchase" && (
+          <label className="text-xs font-semibold text-slate-600 sm:col-span-2">
+            {t("note_label")}
+            <input className="mt-1 w-full rounded-lg border px-2 py-2 text-sm font-normal text-slate-900" placeholder={t("note_label")} value={f.notes} onChange={(e) => setF({ ...f, notes: e.target.value })} />
+          </label>
+        )}
 
         <div className="flex items-end">
           <button className="btn-primary w-full" disabled={createM.isPending}>{createM.isPending ? t("loading") : t("add")}</button>
         </div>
       </form>
 
-      {/* Edit modal / inline panel */}
+      {/* Edit modal */}
       {editing && (
         <div role="dialog" aria-modal="true" aria-label={t("edit")} className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
           <form className="w-full max-w-md space-y-3 rounded-2xl bg-white p-5 shadow-2xl" onSubmit={(e) => { e.preventDefault(); saveEditM.mutate(); }}>
@@ -700,14 +746,19 @@ export function BooksPage() {
             <label className="block text-xs font-semibold text-slate-600">{t("date")}
               <input type="date" className="mt-1 w-full rounded-lg border px-2 py-2 text-sm text-slate-900" value={editing.txn_date} onChange={(e) => setEditing({ ...editing, txn_date: e.target.value })} required />
             </label>
-            <label className="block text-xs font-semibold text-slate-600">{t("category")}
-              {editing.kind === "expense" ? (
-                <select className="mt-1 w-full rounded-lg border px-2 py-2 text-sm text-slate-900" value={editing.category} onChange={(e) => setEditing({ ...editing, category: e.target.value })} required>
-                  {SHOP_CATS.map((c) => <option key={c} value={c}>{catLabel(c)}</option>)}
-                </select>
-              ) : (
-                <input className="mt-1 w-full rounded-lg border px-2 py-2 text-sm text-slate-900" value={editing.category} onChange={(e) => setEditing({ ...editing, category: e.target.value })} />
-              )}
+            {editing.kind !== "cash_purchase" && (
+              <label className="block text-xs font-semibold text-slate-600">{t("category")}
+                {editing.kind === "expense" ? (
+                  <select className="mt-1 w-full rounded-lg border px-2 py-2 text-sm text-slate-900" value={editing.category} onChange={(e) => setEditing({ ...editing, category: e.target.value })} required>
+                    {SHOP_CATS.map((c) => <option key={c} value={c}>{catLabel(c)}</option>)}
+                  </select>
+                ) : (
+                  <input className="mt-1 w-full rounded-lg border px-2 py-2 text-sm text-slate-900" value={editing.category} onChange={(e) => setEditing({ ...editing, category: e.target.value })} />
+                )}
+              </label>
+            )}
+            <label className="block text-xs font-semibold text-slate-600">{t("party")}
+              <input className="mt-1 w-full rounded-lg border px-2 py-2 text-sm text-slate-900" value={editing.party} onChange={(e) => setEditing({ ...editing, party: e.target.value })} />
             </label>
             <label className="block text-xs font-semibold text-slate-600">{t("amount")} (₹)
               <input type="number" step="0.01" className="mt-1 w-full rounded-lg border px-2 py-2 text-sm text-slate-900" value={editing.amount} onChange={(e) => setEditing({ ...editing, amount: e.target.value })} required />
@@ -718,9 +769,11 @@ export function BooksPage() {
                 {editing.hadNullProfit && <span className="mt-0.5 block text-[11px] font-normal text-slate-500">{t("leave_blank_keep_empty")}</span>}
               </label>
             )}
-            <label className="block text-xs font-semibold text-slate-600">{t("party")}
-              <input className="mt-1 w-full rounded-lg border px-2 py-2 text-sm text-slate-900" value={editing.party} onChange={(e) => setEditing({ ...editing, party: e.target.value })} />
-            </label>
+            {editing.kind === "cash_purchase" && (
+              <label className="block text-xs font-semibold text-slate-600">{t("note_label")}
+                <input className="mt-1 w-full rounded-lg border px-2 py-2 text-sm text-slate-900" value={editing.notes} onChange={(e) => setEditing({ ...editing, notes: e.target.value })} />
+              </label>
+            )}
             <div className="flex gap-2 pt-2">
               <button type="button" className="flex-1 rounded-xl border px-3 py-2 text-sm font-semibold" onClick={() => { setEditing(null); setListErr(""); }}>{t("cancel")}</button>
               <button type="submit" className="btn-primary flex-1" disabled={saveEditM.isPending}>{t("save_changes")}</button>
@@ -729,7 +782,7 @@ export function BooksPage() {
         </div>
       )}
 
-      <div className="mt-4 grid gap-4 lg:grid-cols-3">
+      <div className="mt-4 grid gap-4 lg:grid-cols-2">
         <section className="card">
           <h2 className="font-bold">💰 {t("sales")}</h2>
           {sales.isLoading ? <p className="mt-2 text-sm text-slate-500">{t("loading")}</p>
@@ -755,7 +808,7 @@ export function BooksPage() {
                     <button type="button" className="text-blue-700 underline" onClick={() => setEditing({
                       kind: "sale", id: r.id, txn_date: r.txn_date, category: r.category,
                       amount: String(r.amount), profit: r.profit === null || r.profit === undefined ? "" : String(r.profit),
-                      party: r.party || "", hadNullProfit: r.profit === null || r.profit === undefined,
+                      party: r.party || "", notes: r.notes || "", hadNullProfit: r.profit === null || r.profit === undefined,
                     })}>{t("edit")}</button>
                     <button type="button" className="text-red-700 underline" onClick={() => deleteEntry("sale", r.id)}>{t("delete")}</button>
                   </span>
@@ -781,9 +834,34 @@ export function BooksPage() {
                     <button type="button" className="text-blue-700 underline" onClick={() => setEditing({
                       kind: "expense", id: r.id, txn_date: r.txn_date,
                       category: SHOP_CATS.includes(r.category) ? r.category : "other",
-                      amount: String(r.amount), profit: "", party: r.party || "",
+                      amount: String(r.amount), profit: "", party: r.party || "", notes: r.notes || "",
                     })}>{t("edit")}</button>
                     <button type="button" className="text-red-700 underline" onClick={() => deleteEntry("expense", r.id)}>{t("delete")}</button>
+                  </span>
+                </div>
+              </div>
+            ))}
+        </section>
+
+        <section className="card">
+          <h2 className="font-bold">📦 {t("cash_purchases")}</h2>
+          <p className="text-[11px] text-slate-500">{t("cash_purchase_warning")}</p>
+          {cashPurchases.isLoading ? <p className="mt-2 text-sm text-slate-500">{t("loading")}</p>
+            : (cashPurchases.data ?? []).length === 0 ? <p className="mt-2 text-sm text-slate-500">{t("no_entries_yet")}</p>
+            : (cashPurchases.data ?? []).map((r: any) => (
+              <div key={r.id} className="border-b py-2 text-sm">
+                <div className="flex flex-wrap items-center justify-between gap-1">
+                  <span>{r.txn_date} · <span>{r.party || "—"}</span></span>
+                  <strong className="text-cyan-800">{inr(r.amount)}</strong>
+                </div>
+                <div className="mt-0.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span className="text-slate-500">{r.notes || "—"}</span>
+                  <span className="flex gap-2">
+                    <button type="button" className="text-blue-700 underline" onClick={() => setEditing({
+                      kind: "cash_purchase", id: r.id, txn_date: r.txn_date, category: "",
+                      amount: String(r.amount), profit: "", party: r.party || "", notes: r.notes || "",
+                    })}>{t("edit")}</button>
+                    <button type="button" className="text-red-700 underline" onClick={() => deleteEntry("cash_purchase", r.id)}>{t("delete")}</button>
                   </span>
                 </div>
               </div>

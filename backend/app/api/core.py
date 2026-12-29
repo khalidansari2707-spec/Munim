@@ -19,12 +19,12 @@ from app.engines.earnings import (
 )
 from app.engines.verification import account_fingerprint, budget_status
 from app.models.business import (
-    AuditLog, Budget, Customer, Expense, POItem, PurchaseOrder, Sale,
+    AuditLog, Budget, CashPurchase, Customer, Expense, POItem, PurchaseOrder, Sale,
     Supplier, SupplierBankAccount,
 )
 from app.models.user import User
 from app.schemas.core import (
-    BankAccountIn, BudgetIn, CustomerIn, ExpenseIn, ExpenseUpdate,
+    BankAccountIn, BudgetIn, CashPurchaseIn, CashPurchaseUpdate, CustomerIn, ExpenseIn, ExpenseUpdate,
     MoneyIn, POIn, SaleIn, SaleUpdate, StaffIn, SupplierIn,
 )
 
@@ -386,6 +386,82 @@ def delete_sale(sid: str, user: User = Depends(get_current_user), db: Session = 
     )
     db.commit()
     return {"deleted": True, "id": sid}
+
+
+def _cash_purchase_out(x: CashPurchase) -> dict:
+    return {
+        "id": x.id,
+        "txn_date": str(x.txn_date),
+        "party": x.party,
+        "amount": float(x.amount),
+        "notes": x.notes,
+    }
+
+
+@router.get("/cash-purchases")
+def list_cash_purchases(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    rows = db.scalars(
+        select(CashPurchase)
+        .where(CashPurchase.business_id == user.business_id)
+        .order_by(CashPurchase.txn_date.desc(), CashPurchase.created_at.desc())
+    ).all()
+    return [_cash_purchase_out(x) for x in rows]
+
+
+@router.post("/cash-purchases", status_code=201)
+def create_cash_purchase(body: CashPurchaseIn, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    row = CashPurchase(
+        id=new_uuid(),
+        business_id=user.business_id,
+        txn_date=body.txn_date,
+        party=(body.party or "").strip() or None,
+        amount=body.amount,
+        notes=(body.notes or "").strip() or None,
+    )
+    db.add(row); db.flush()
+    audit_engine.log(
+        db, user.business_id, user.email, "cash_purchase.created",
+        f"Cash purchase added: ₹{row.amount:,.2f} on {row.txn_date}"
+        + (f" ({row.party})" if row.party else "") + ".",
+        "cash_purchase", row.id, _cash_purchase_out(row),
+    )
+    db.commit(); db.refresh(row)
+    return _cash_purchase_out(row)
+
+
+@router.put("/cash-purchases/{cpid}")
+def update_cash_purchase(cpid: str, body: CashPurchaseUpdate, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    row = _own(db, CashPurchase, cpid, user.business_id)
+    before = _cash_purchase_out(row)
+    data = body.model_dump(exclude_unset=True)
+    for k, v in data.items():
+        if k in ("party", "notes"):
+            setattr(row, k, (v or "").strip() or None if isinstance(v, str) else v)
+        elif v is not None:
+            setattr(row, k, v)
+    db.flush()
+    after = _cash_purchase_out(row)
+    audit_engine.log(
+        db, user.business_id, user.email, "cash_purchase.updated",
+        f"Cash purchase updated: ₹{before['amount']:,.2f} → ₹{after['amount']:,.2f}.",
+        "cash_purchase", row.id, {"before": before, "after": after},
+    )
+    db.commit(); db.refresh(row)
+    return after
+
+
+@router.delete("/cash-purchases/{cpid}")
+def delete_cash_purchase(cpid: str, user: User = Depends(get_current_user), db: Session = Depends(get_db)):
+    row = _own(db, CashPurchase, cpid, user.business_id)
+    snap = _cash_purchase_out(row)
+    db.delete(row)
+    audit_engine.log(
+        db, user.business_id, user.email, "cash_purchase.deleted",
+        f"Cash purchase deleted: ₹{snap['amount']:,.2f} on {snap['txn_date']}.",
+        "cash_purchase", cpid, snap,
+    )
+    db.commit()
+    return {"deleted": True, "id": cpid}
 
 
 @router.get("/customers")

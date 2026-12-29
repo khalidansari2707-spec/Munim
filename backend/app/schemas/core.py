@@ -120,6 +120,20 @@ class ExpenseUpdate(BaseModel):
         return normalize_expense_category(v)
 
 
+class CashPurchaseIn(BaseModel):
+    txn_date: date
+    party: str | None = None
+    amount: float = Field(gt=0)
+    notes: str | None = None
+
+
+class CashPurchaseUpdate(BaseModel):
+    txn_date: date | None = None
+    party: str | None = None
+    amount: float | None = Field(default=None, gt=0)
+    notes: str | None = None
+
+
 class CustomerIn(BaseModel):
     name: str
     phone: str | None = None

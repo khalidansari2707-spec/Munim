@@ -31,14 +31,16 @@ export default function Dashboard() {
   const pct = b?.configured ? Math.min(100, (b.used / b.limit) * 100) : 0;
   const catData = Object.entries(pnl.data?.expenses_by_category ?? {}).map(([name, value]) => ({ name, value }));
   const netVal = Number(summary.data?.net_earning ?? 0);
+  const netCashVal = Number(summary.data?.net_cash ?? 0);
   const missingProfit = Number(summary.data?.sales_without_profit_count ?? 0);
   const pendingCount = Number(summary.data?.pending_approvals ?? 0);
 
-  const Stat = ({ label, value, sub, grad }: any) => (
-    <div className={`rounded-2xl p-4 sm:p-5 text-white shadow-soft bg-gradient-to-br ${grad}`}>
+  const Stat = ({ label, value, sub, extra, grad, testId }: any) => (
+    <div data-testid={testId} className={`rounded-2xl p-4 sm:p-5 text-white shadow-soft bg-gradient-to-br ${grad}`}>
       <p className="text-sm text-white/85">{label}</p>
       <p className="mt-1 text-2xl sm:text-3xl font-extrabold break-words">{value}</p>
-      {sub && <p className="mt-0.5 text-xs text-white/80">{sub}</p>}
+      {sub && <p className="mt-1 text-xs text-white/85">{sub}</p>}
+      {extra}
     </div>
   );
 
@@ -86,27 +88,71 @@ export default function Dashboard() {
         </span>
       </div>
 
-      {/* 4 Real Earnings Cards */}
+      {/* 7 Real Accounting Cards */}
       <div className="mt-3 grid gap-3 sm:gap-4 grid-cols-1 sm:grid-cols-2 xl:grid-cols-4">
-        <Stat label={t("total_sale")} value={inr(summary.data?.total_sales)} grad="from-emerald-500 to-teal-600" />
-        <Stat label={t("profit_from_sales")} value={inr(summary.data?.total_sale_profit)} grad="from-sky-500 to-blue-600" />
-        <Stat label={t("shop_expenses")} value={inr(summary.data?.total_expenses)} sub={t("shop_expenses_only")} grad="from-amber-500 to-orange-600" />
+        <Stat testId="card-total-sale" label={t("total_sale")} value={inr(summary.data?.total_sales)} grad="from-emerald-500 to-teal-600" />
         <Stat
+          testId="card-total-purchase"
+          label={t("total_purchase")}
+          value={inr(summary.data?.total_purchase)}
+          sub={t("purchase_breakdown", {
+            paid: inr(summary.data?.paid_supplier_payments),
+            cash: inr(summary.data?.cash_purchases),
+          })}
+          grad="from-cyan-600 to-teal-700"
+        />
+        <Stat
+          testId="card-shop-expense"
+          label={t("shop_expense_single")}
+          value={inr(summary.data?.total_expenses)}
+          sub={t("shop_expenses_only")}
+          grad="from-amber-500 to-orange-600"
+        />
+        <Stat
+          testId="card-profit-from-sale"
+          label={t("profit_from_sale")}
+          value={inr(summary.data?.total_sale_profit)}
+          grad="from-sky-500 to-blue-600"
+        />
+      </div>
+      <div className="mt-3 grid gap-3 sm:gap-4 grid-cols-1 sm:grid-cols-3">
+        <Stat
+          testId="card-net-earning"
           label={t("net_earning")}
           value={inr(netVal)}
-          sub={`${t("profit_from_sales")} − ${t("shop_expenses")}`}
+          sub={t("net_earning_formula")}
+          extra={
+            <p className="mt-1 text-[11px] font-medium text-white/95" data-testid="net-earning-missing-profit">
+              {missingProfit > 0 ? (
+                <>
+                  ⚠️ {t("missing_profit_note", { count: missingProfit })} ·{" "}
+                  <Link to="/books" className="underline">{t("add_profit_link")}</Link>
+                </>
+              ) : (
+                <>✓ {t("missing_profit_note", { count: 0 })}</>
+              )}
+            </p>
+          }
           grad={netVal < 0 ? "from-rose-600 to-red-700" : "from-violet-600 to-indigo-700"}
+        />
+        <Stat
+          testId="card-net-cash"
+          label={t("net_cash")}
+          value={inr(netCashVal)}
+          sub={t("net_cash_formula")}
+          grad={netCashVal < 0 ? "from-red-600 to-rose-700" : "from-emerald-600 to-green-700"}
+        />
+        <Stat
+          testId="card-supplier-dues"
+          label={t("supplier_dues")}
+          value={inr(summary.data?.supplier_dues)}
+          sub={t("supplier_dues_sub")}
+          grad="from-slate-700 to-slate-900"
         />
       </div>
 
-      {/* Missing-profit warning & Pending Approvals strip */}
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-        {missingProfit > 0 ? (
-          <div className="flex flex-wrap items-center gap-2 rounded-xl border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900" role="status">
-            <span>⚠️ {t("missing_profit_note", { count: missingProfit })}</span>
-            <Link to="/books" className="font-semibold underline hover:text-amber-950">{t("add_profit_link")} →</Link>
-          </div>
-        ) : <div />}
+      {/* Pending Approvals strip */}
+      <div className="mt-3 flex flex-wrap items-center justify-end gap-2">
         <Link to="/payments" className="flex items-center gap-2 rounded-xl border bg-white px-3 py-2 text-sm shadow-sm hover:bg-slate-50">
           <span>⏳ {t("pending_approvals")}: <strong>{pendingCount}</strong></span>
           <span className="text-slate-300">|</span>
