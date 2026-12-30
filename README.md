@@ -14,7 +14,7 @@ AI-powered digital accountant and supplier payment-protection assistant for Indi
 | **Live Backend API (Railway)** | https://munim-backend-production.up.railway.app |
 | **Interactive API Docs (Swagger)** | https://munim-backend-production.up.railway.app/docs |
 | **API Health Check** | https://munim-backend-production.up.railway.app/health |
-| **Demo Video (3–5 min)** | *(Add your YouTube Unlisted / Google Drive share link here)* |
+| **Demo Video (3–5 min)** | https://drive.google.com/file/d/1YPY9-iyoFQZSI4m1EWhzxtKU0aXx06Gk/view?usp=drivesdk |
 | **Demo Script (Video Walkthrough)** | [docs/DEMO_SCRIPT.md](docs/DEMO_SCRIPT.md) |
 
 > **Trying the Live App:** The deployed PostgreSQL database starts clean — click **Register** on the live app to create your own shop owner account in 10 seconds (isolated per business). For pre-seeded local demo data, see [Demo Credentials](#demo-credentials-local) below.
